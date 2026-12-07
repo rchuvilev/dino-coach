@@ -54,7 +54,7 @@ export function decisionRows(approachId, diag, obs, chosenIndex) {
       r.value = typeof v === "number" && Number.isFinite(v) ? v : null;
       r.kind = "return";
     }
-  } else if (approachId === "bc-mlp" && Array.isArray(diag.probs)) {
+  } else if ((approachId === "bc-mlp" || approachId === "ppo") && Array.isArray(diag.probs)) {
     for (const r of rows) {
       const p = diag.probs[r.index];
       r.value = typeof p === "number" && Number.isFinite(p) ? p : null;

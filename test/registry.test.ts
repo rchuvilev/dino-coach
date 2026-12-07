@@ -56,15 +56,15 @@ describe("HONESTY: an unimplemented approach is never silently substituted", () 
     // blank page - but the caller must be able to SEE that it fell back,
     // which is what isReady() is for. A UI that only called resolveId would
     // show "PPO" while running Evolution.
-    expect(isReady("ppo")).toBe(false);
-    expect(resolveId("ppo")).toBe("evolution");
-    expect(resolveId("ppo")).not.toBe("ppo");
+    expect(isReady("snn")).toBe(false);
+    expect(resolveId("snn")).toBe("evolution");
+    expect(resolveId("snn")).not.toBe("snn");
   });
 
   test("the approaches claimed ready are exactly the ones with an implementation", () => {
     // Updating this list is a deliberate act: it should fail loudly when an
     // approach is marked ready before its learner exists.
-    expect(readyApproaches().map((a: any) => a.id)).toEqual(["evolution", "knn", "bc-mlp", "dqn"]);
+    expect(readyApproaches().map((a: any) => a.id)).toEqual(["evolution", "knn", "bc-mlp", "dqn", "ppo"]);
   });
 });
 

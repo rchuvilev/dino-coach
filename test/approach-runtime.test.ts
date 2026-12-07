@@ -55,7 +55,7 @@ describe("F01: the hybrid agent's path is untouched, by construction", () => {
 
   test("a planned approach never becomes active", () => {
     const rt = new ApproachRuntime({ store });
-    rt.select("ppo");
+    rt.select("snn");
     expect(rt.active).toBe(false);
     expect(rt.decide(obs())).toBeNull();
   });

@@ -80,6 +80,12 @@ tr.ctrl td{color:var(--warn)}
 /* legal, but the policy has no experience to judge it: NOT the same as zero */
 .dv-nodata .dv-val{color:var(--warn);font-style:italic}
 .dv-note{font-size:9px;color:var(--dim);margin-top:4px;line-height:1.4}
+/* champion/challenger accept-reject strip */
+.lv-strip{display:flex;align-items:flex-end;gap:2px;height:22px;margin:4px 0}
+.lv-tick{display:block;width:5px;height:7px;background:#2a3542;border-radius:1px}
+.lv-tick.lv-ok{height:20px;background:var(--ok)}
+.lv-empty{font-size:9px;color:var(--dim)}
+.lv-note{font-size:9px;color:var(--dim);line-height:1.4;margin-top:2px}
 .toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%) translateY(120%);
   max-width:min(92vw,460px);padding:12px 16px;border-radius:10px;
   background:linear-gradient(180deg,#123024,#0d2119);border:1px solid #2f7d55;
@@ -206,6 +212,7 @@ tr.ctrl td{color:var(--warn)}
 <section class="panel">
   <div class="phead">EVOLUTION <span id="evoinfo" class="tag">—</span></div>
   <canvas id="chart" width="440" height="70" style="width:100%;height:auto;background:#0e1319;border-radius:6px;border:1px solid var(--line);margin-bottom:5px"></canvas>
+  <div id="lineage"></div>
   <table id="tbl"></table>
   <div class="phead" style="margin-top:6px">DEATH CAUSES <span id="causes" class="tag">—</span></div>
   <div class="phead" style="margin-top:4px">DIAGNOSIS <span class="tag dim">state × reason × prop</span></div>

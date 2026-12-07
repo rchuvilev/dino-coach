@@ -77,7 +77,7 @@ describe("HONESTY: the selector cannot misrepresent what is running", () => {
     // leave the box reading "PPO" while Evolution runs.
     const panel = mount({ $, doc });
     const before = panel.selected;
-    els.approach.value = "ppo";
+    els.approach.value = "snn";
     els.approach.onchange!();
     expect(panel.selected).toBe(before);
     expect(els.approach.value).toBe(before);
@@ -104,7 +104,7 @@ describe("HONESTY: the selector cannot misrepresent what is running", () => {
   test("onChange fires only for a real switch", () => {
     const seen: string[] = [];
     mount({ $, doc, onChange: (id: string) => seen.push(id) });
-    els.approach.value = "ppo";       // planned - must NOT fire
+    els.approach.value = "snn";       // planned - must NOT fire
     els.approach.onchange!();
     els.approach.value = "knn";       // ready - must fire
     els.approach.onchange!();
@@ -123,8 +123,8 @@ describe("the educational panel states limits, not just features (F23)", () => {
   });
 
   test("a planned approach says so in its description", () => {
-    expect(describeApproach("ppo")).toContain("Not implemented yet");
-    expect(describeApproach("ppo")).toContain("nothing else is substituted");
+    expect(describeApproach("snn")).toContain("Not implemented yet");
+    expect(describeApproach("snn")).toContain("nothing else is substituted");
   });
 
   test("a ready approach carries no unavailability notice", () => {

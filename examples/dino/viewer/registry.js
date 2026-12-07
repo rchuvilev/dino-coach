@@ -135,7 +135,7 @@ export const APPROACHES = [
     name: "PPO",
     architecture: "Actor-critic, shared trunk 12 -> 64 -> 32",
     algorithm: "On-policy clipped policy-gradient with GAE",
-    status: "planned",
+    status: "ready",
     architectureVersion: 1,
     algorithmVersion: 1,
     capabilities: caps({ gradientTraining: true, actorCritic: true }),

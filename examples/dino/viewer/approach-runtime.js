@@ -25,6 +25,7 @@ import { ACTIONS, legalActions } from "./contracts.js";
 import { KnnPolicy } from "./approach-knn.js";
 import { BcMlpPolicy } from "./approach-bc.js";
 import { DqnPolicy } from "./approach-dqn.js";
+import { PpoPolicy } from "./approach-ppo.js";
 import { envelope, validateEnvelope } from "./checkpoints.js";
 import { isReady } from "./registry.js";
 
@@ -108,6 +109,7 @@ export class ApproachRuntime {
     if (id === "knn") return new KnnPolicy();
     if (id === "bc-mlp") return new BcMlpPolicy({ seed: 1337 });
     if (id === "dqn") return new DqnPolicy({ seed: 4242 });
+    if (id === "ppo") return new PpoPolicy({ seed: 2024 });
     return null;
   }
 
@@ -182,6 +184,8 @@ export class ApproachRuntime {
     this.lastVector = r.vector;
     this.lastIndex = r.index;
     this.lastMask = r.mask || null;
+    this.lastLogProb = r.logProb;
+    this.lastValue = r.value;
     return { action: r.action, index: r.index, approach: this.approachId, diag: r };
   }
 
@@ -198,6 +202,9 @@ export class ApproachRuntime {
       this.policy.observe({
         vector: this.lastVector, index: this.lastIndex, reward,
         terminated: !!crashed, mask: this.lastMask,
+        // PPO stores the log-prob and critic value FROM COLLECTION TIME;
+        // recomputing them later would be against a different policy.
+        logProb: this.lastLogProb, value: this.lastValue,
       });
     }
     this.pendingReward += reward;
@@ -216,7 +223,7 @@ export class ApproachRuntime {
     if (this.approachId === "knn") {
       const inserted = this.policy.endEpisode();
       result = { inserted, cases: this.policy.cases.length };
-    } else if (this.approachId === "dqn") {
+    } else if (this.approachId === "dqn" || this.approachId === "ppo") {
       result = this.policy.endEpisode();
     } else if (this.approachId === "bc-mlp") {
       // Train on whatever demonstrations have been collected so far.

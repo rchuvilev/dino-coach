@@ -13,6 +13,7 @@ import { getApproach } from "./registry.js";
 import { ApproachRuntime, actionIndexOf } from "./approach-runtime.js";
 import { toVector } from "./contracts.js";
 import * as decisionView from "./decision-view.js";
+import * as lineageView from "./lineage-view.js";
 import { featurize } from "./features.js";
 import { JumpModel } from "./mlp.js";
 import { LogStore } from "./logstore.js";
@@ -585,11 +586,18 @@ function renderTable() {
   // is NOT already widening in response to it
   const stale = (S.generation || 0) - (S.lastImproveGen || 0);
   const boost = S.mutBoost && S.mutBoost > 1 ? ` · explore x${S.mutBoost.toFixed(1)}` : "";
+  // MEASURED BUG: this used to print `gen` and `typical`, both of which are
+  // only ever written by the population/generation path that
+  // pickCandidate() no longer uses. On a real profile it read
+  // "gen 0 · ep 2850 · typical 0pts" while the champion was at 277773 -
+  // the search was fine, the readout was dead. Report the champion /
+  // challenger loop that actually runs.
+  const lin = lineageView.summarise(S, ledgerRows());
   $("evoinfo").textContent =
-    `s${S.sessions} · gen ${S.generation} · ep ${S.episodes} · ` +
-    `typical ${pts(S.bestMedian)}pts · best ${pts(S.bestEver)}pts` +
+    `s${S.sessions} · ep ${S.episodes} · ${lineageView.headline(lin)}` +
     ` · model ${mlp.samplesTrained}` +
     (stale > 0 ? ` · stale ${stale}` : "") + boost;
+  lineageView.render($("lineage"), lin);
 }
 
 function drawChart() {
@@ -601,13 +609,19 @@ function drawChart() {
   // Defensive: a state adopted from the pool may carry no history at all.
   const h = Array.isArray(S.history) ? S.history : [];
   if (!h.length) {
+    // This used to draw a "generation 1: N/8 episodes" progress bar that sat
+    // permanently past 100% because generations stopped closing when the
+    // champion/challenger loop replaced the population GA. Promising a
+    // milestone that can never arrive is worse than drawing nothing, so the
+    // accept/reject history is shown instead (see #lineage).
     const S2 = currentState();
     const done = S2.episodes || 0;
-    const need = POP_SIZE * episodesFor(S2.generation);
-    const frac = Math.min(1, done / need);
+    const frac = 0;
     ctx.fillStyle = "#7c8a9a";
     ctx.font = "10px monospace";
-    ctx.fillText(`generation 1: ${done}/${need} episodes`, 8, 14);
+    ctx.fillText(`${done} episodes · champion/challenger search`, 8, 14);
+    ctx.fillText(`see the accept/reject strip below`, 8, 28);
+    if (true) { return; }
     // progress bar, so "nothing yet" is visibly DIFFERENT from "stuck"
     const w = c.width - 16;
     ctx.strokeStyle = "#232b35";
@@ -1368,6 +1382,7 @@ function paint() {
       ? "rule-based"
       : apprId === "knn" ? "expected return per action"
       : apprId === "dqn" ? "Q-value per action (raw, may be negative)"
+      : apprId === "ppo" ? "policy probability (actor) + critic value"
       : "action probability";
   }
   overlay(s, cand.g);

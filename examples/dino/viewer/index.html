@@ -144,6 +144,30 @@ tr.ctrl td{color:var(--warn)}
 </section>
 
 <section class="panel">
+  <div class="phead">LEARNING APPROACH
+    <span id="appr-state" class="tag">—</span>
+    <span id="appr-caps" class="tag" style="opacity:.75">—</span>
+  </div>
+  <div class="ctl" style="margin-bottom:5px">
+    <select id="approach" title="which learning approach drives the agent"></select>
+    <button id="appr-reset" title="reset ONLY this approach's local branch">Reset branch</button>
+    <label style="color:var(--dim);font-size:10px;display:flex;gap:4px;align-items:center">
+      nickname <input id="nick" maxlength="32" placeholder="anonymous"
+        style="background:var(--panel);color:var(--fg);border:1px solid var(--line);
+               border-radius:6px;padding:3px 7px;font:inherit;width:110px">
+    </label>
+    <label style="color:var(--dim);font-size:10px;display:flex;gap:4px;align-items:center"
+           title="attribute published improvements to this nickname">
+      <input id="nick-consent" type="checkbox"> attribute my contributions
+    </label>
+  </div>
+  <!-- pre-wrap because describe() emits one labelled line per dimension;
+       without it the eight labels collapse into an unreadable paragraph. -->
+  <div id="appr-desc" style="font-size:10px;color:var(--dim);line-height:1.5;
+       white-space:pre-wrap;max-height:160px;overflow:auto"></div>
+</section>
+
+<section class="panel">
   <div class="phead">SHARED POOL <span id="pool-state" class="tag">offline</span></div>
   <div class="stats">
     <span>pool best <b id="pool-best">—</b></span>

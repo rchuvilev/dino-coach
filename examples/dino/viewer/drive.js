@@ -7,6 +7,9 @@
  */
 import { TakeoffKNN, featurize as knnFeaturize } from "./knn.js";
 import * as share from "./share.js";
+import * as approachUI from "./approach-ui.js";
+import { CheckpointStore } from "./checkpoints.js";
+import { getApproach } from "./registry.js";
 import { featurize } from "./features.js";
 import { JumpModel } from "./mlp.js";
 import { LogStore } from "./logstore.js";
@@ -1968,9 +1971,38 @@ if (resetBtn) {
   };
 }
 
+/**
+ * Approach selector (spec F02/F23/F31/F33).
+ *
+ * The Evolution approach IS the code in this file, so selecting it changes
+ * nothing - that is requirement F01, which says the existing agent must keep
+ * behaving exactly as before. The other ready approaches own their own
+ * checkpoint namespace and do not drive this loop yet; the selector records
+ * the choice and the panel explains, honestly, what each one does.
+ */
+const checkpointStore = new CheckpointStore();
+const approachPanel = approachUI.mount({
+  $,
+  onChange(id) {
+    const a = getApproach(id);
+    log(`approach: ${a ? a.name : id}`, "system");
+  },
+  onResetBranch(id) {
+    // Scoped deliberately: this clears ONE approach's local branch and can
+    // never reach dino-evolve-v1 or another approach's champion.
+    if (id === "evolution") {
+      log("use Reset to restart the hybrid agent's own evolution", "system");
+      return;
+    }
+    checkpointStore.resetApproach(id);
+    log(`reset local branch: ${id}`, "system");
+  },
+});
+
 setTimeout(() => {
   const r = R();
   $("status").textContent = r ? "ready" : "no runner";
+  if (approachPanel) approachPanel.paint();
   log(r ? `restored: session ${currentState().sessions}, gen ${currentState().generation}, best ever ${currentState().bestEver}` : "Runner missing");
   if (r) {
     for (let i = 0; i < 3; i++) CLOCK.step();

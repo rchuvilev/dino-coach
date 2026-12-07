@@ -215,8 +215,23 @@ describe("identity is attribution, never authentication (spec F18/F19/F34)", () 
   });
 
   test("no storage at all degrades gracefully", () => {
-    const s = new CheckpointStore({ storage: null });
-    expect(s.loadChampion("knn")).toBeNull();
-    expect(s.saveChampion("knn", envelope({ approachId: "knn", payload })).ok).toBe(false);
+    // `storage: null` means "not supplied", so the store falls back to the
+    // ambient localStorage - which is correct in a browser and is exactly
+    // what makes this assertion order-dependent: another test file that
+    // installs a global localStorage stub turns this into a pass-by-accident
+    // or a fail-by-accident. Measured: it failed only when run after
+    // approach-ui.test.ts. Pin the ambient value for the duration instead of
+    // relying on whatever ran first.
+    const saved = (globalThis as any).localStorage;
+    try {
+      // @ts-ignore - deliberately removing it
+      delete (globalThis as any).localStorage;
+      const s = new CheckpointStore();
+      expect(s.loadChampion("knn")).toBeNull();
+      expect(s.saveChampion("knn", envelope({ approachId: "knn", payload })).ok).toBe(false);
+    } finally {
+      if (saved === undefined) delete (globalThis as any).localStorage;
+      else (globalThis as any).localStorage = saved;
+    }
   });
 });

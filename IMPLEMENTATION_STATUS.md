@@ -4,7 +4,7 @@ Tracker required by DINO_COACH_MASTER_SPEC.md §0. Status is reported against
 what is **measured**, not against what was attempted.
 
 **Baseline before this work:** 192 pass / 0 fail.
-**Now:** 396 pass / 0 fail, 26 files.
+**Now:** 433 pass / 0 fail, 28 files.
 
 Legend: ✅ done and tested · 🟡 partial, scoped deliberately · ⛔ not started
 
@@ -14,10 +14,10 @@ This update delivers the **infrastructure** the nine-approach lab needs —
 a versioned environment/observation/action contract, an approach registry, a
 fair benchmark with a promotion policy, per-approach checkpointing with
 identity and lineage, and a UI that cannot misrepresent what is running —
-plus **four working approaches** (`evolution`, `knn`, `bc-mlp`, `dqn`) that
+plus **five working approaches** (`evolution`, `knn`, `bc-mlp`, `dqn`, `ppo`) that
 **actually drive the game** — measured live, not only unit-tested.
 
-**Five of the nine approaches are NOT implemented** (`ppo`, `gru-ppo`,
+**Four of the nine approaches are NOT implemented** (`gru-ppo`,
 `transformer`, `adaptive`, `snn`). They are present in the registry with full
 educational descriptions, marked `planned`, **disabled in the selector**, and
 cannot be selected, trained, benchmarked or promoted. This is spec F33 applied
@@ -67,7 +67,7 @@ tick loop is the next step and is listed under Remaining work.
 | F30 | Author leaderboard | ⛔ | — | — |
 | F31 | Switching stops the previous trainer cleanly | ✅ | `select()` disposes before constructing; cross-approach credit proven impossible | `approach-runtime.test.ts` |
 | F32 | Show algorithm, phase, action, state | 🟡 | existing HUD + approach panel + capability tags | `approach-ui.test.ts` |
-| F33 | **All nine available, or honestly marked** | ✅ | 4 ready, 5 `planned` and disabled | `registry.test.ts`, `approach-ui.test.ts` |
+| F33 | **All nine available, or honestly marked** | ✅ | 5 ready, 4 `planned` and disabled | `registry.test.ts`, `approach-ui.test.ts` |
 | F34 | Delete local profile, understand public history | 🟡 | `forgetIdentity`, `ownedKeys`; published-history explanation is text, no erasure request flow | `checkpoints.test.ts` |
 
 ## 3. Deliberate deviations
@@ -100,6 +100,7 @@ and tests to meet the §8.3 evidence bar.
 | Resume test compared two different states | export happened after an extra epoch | export before the comparison epoch; tolerance 1e-12 |
 | Test pollution via global `localStorage` | `checkpoints.test.ts` failed only when run after `approach-ui.test.ts` | both files restore the ambient value; verified in both orders |
 | `sundefined` in the evolution header | **running the built page**, not a test | `normaliseCounters()` in `load()`; pre-existing bug from `05196bb` |
+| **Evolution looked frozen** — header read `gen 0 · typical 0pts` after 2850 episodes | **running the built page**; user-reported | the readout printed fields only the retired population GA writes; replaced with a champion/challenger view (`lineage-view.js`) |
 | **BC student cancelled its own jumps forever** — 98.9% mass on `fastdrop` while airborne, which aborts the jump; died on obstacle 1 every episode and, having no reward signal, could not explore out | **playing the game**; user-reported | readiness gate — teacher drives until the student reproduces it (400 demos / 20 steps / 60% agreement), stated plainly in the UI |
 
 ## 5. Remaining work, in priority order
@@ -108,7 +109,7 @@ and tests to meet the §8.3 evidence bar.
 2. Per-approach remote champion fetch/publish under namespaced Upstash keys,
    migrating non-destructively from `dino:best:v1` (F12).
 3. Surface promotion reasons and sync states in the UI (F29).
-4. ~~DQN~~ **done**. PPO next — the remaining one with a clear evidence bar (F33).
+4. ~~DQN, PPO~~ **done**. Remaining: GRU-PPO, Transformer, Adaptive, SNN (F33).
 5. Approach comparison view and author leaderboard (F22/F30).
 6. Bounded hyperparameter auto-tuning (F25).
 

@@ -10,6 +10,8 @@ import * as share from "./share.js";
 import * as approachUI from "./approach-ui.js";
 import { CheckpointStore } from "./checkpoints.js";
 import { getApproach } from "./registry.js";
+import { ApproachRuntime, actionIndexOf } from "./approach-runtime.js";
+import { toVector } from "./contracts.js";
 import { featurize } from "./features.js";
 import { JumpModel } from "./mlp.js";
 import { LogStore } from "./logstore.js";
@@ -251,6 +253,18 @@ document.addEventListener("visibilitychange", () => {
 /** True while a jump we issued is still in the air. */
 /** The model this run is testing: champion itself, or champion + 1 change. */
 let current = null;
+
+/**
+ * Runtime for the SELECTED approach (spec F03).
+ *
+ * Declared here, before frame(), because the decision path consults it every
+ * tick. When the selection is `evolution` its decide() returns null and the
+ * untouched hybrid path below runs - that null is the F01 guarantee.
+ */
+const approachRuntime = new ApproachRuntime({
+  store: new CheckpointStore(),
+  log: (m, k, d) => log(m, k || "system", d),
+});
 
 let jumpLatched = false;
 
@@ -1060,6 +1074,25 @@ function frame() {
       else cause = "late";
       if (t.lastWide && cause !== "bird") cause = "wide_" + cause;
       recordEpisode(cand, dist, pop, bandDist, { ...t, cause });
+      // Close the episode for the selected approach: the crash reward is
+      // what makes the preceding decisions learnable, and endEpisode() is
+      // where KNN assigns episodic returns and BC runs a training epoch.
+      if (approachRuntime.active) {
+        approachRuntime.observe({ gained: 0, crashed: true });
+        const r = approachRuntime.endEpisode();
+        if (r) {
+          log(
+            `${approachRuntime.approachId}: ` +
+              (r.cases !== undefined
+                ? `${r.cases} cases (+${r.inserted})`
+                : `loss ${Number.isFinite(r.loss) ? r.loss.toFixed(4) : "n/a"}` +
+                  (r.valAccuracy === null || r.valAccuracy === undefined
+                    ? "" : ` · val ${(r.valAccuracy * 100).toFixed(1)}%`)),
+            "episode",
+          );
+        }
+        approachRuntime.save();
+      }
       tel = newTel();
       bandDist = BANDS.map(() => 0);
       lastDist = 0;
@@ -1192,7 +1225,29 @@ function frame() {
   bandDist[bandOf(s.speed)] += gained;
   lastDist = here;
 
-  const d = decide(s, cand.g);
+  // Outcome of the tick that followed the previous decision. Reported from
+  // the distance drive.js already computes, so the learner and the scoreboard
+  // can never disagree about what happened.
+  approachRuntime.observe({ gained, crashed: false });
+
+  // THE APPROACH HOOK (spec F03).
+  //
+  // The hybrid agent always decides: its decision is the behaviour F01
+  // protects, AND it is the teacher behavioural cloning learns from (A03).
+  // An alternative approach, when one is selected, overrides the action that
+  // is actually executed - everything else in this function (telemetry,
+  // credit assignment, episode accounting) is approach-independent and runs
+  // unchanged either way.
+  const evoDecision = decide(s, cand.g);
+  let d = evoDecision;
+  if (approachRuntime.active) {
+    // Teach from the frozen teacher BEFORE acting, so the demonstration is
+    // the teacher's answer to the state the student actually faced.
+    const vec = toVector(s, featurize);
+    approachRuntime.teach(vec, actionIndexOf(evoDecision.action));
+    const alt = approachRuntime.decide(s);
+    if (alt) d = { ...evoDecision, action: alt.action, approach: alt.approach };
+  }
   // safety: never leave the dino stuck ducking on the ground, which silently
   // disables jumping for the rest of the episode
   if (!s.airborne && d.action !== "duck") {
@@ -1985,6 +2040,9 @@ const approachPanel = approachUI.mount({
   $,
   onChange(id) {
     const a = getApproach(id);
+    // F31: select() tears the previous learner down before building the
+    // next, so two policies can never observe the same episode.
+    approachRuntime.select(id);
     log(`approach: ${a ? a.name : id}`, "system");
   },
   onResetBranch(id) {
@@ -1995,9 +2053,18 @@ const approachPanel = approachUI.mount({
       return;
     }
     checkpointStore.resetApproach(id);
+    // Rebuild the learner so the cleared branch is reflected in memory too -
+    // otherwise the in-flight policy keeps the state that was just deleted
+    // and re-saves it at the next episode end.
+    approachRuntime.select("evolution");
+    approachRuntime.select(id);
     log(`reset local branch: ${id}`, "system");
   },
 });
+
+// Apply the stored selection at boot (spec F02): a returning user resumes on
+// the approach they chose, not on the default.
+approachRuntime.select(approachPanel.selected);
 
 setTimeout(() => {
   const r = R();

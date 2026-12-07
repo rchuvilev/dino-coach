@@ -47,6 +47,13 @@ export function decisionRows(approachId, diag, obs, chosenIndex) {
       r.support = diag.support ? diag.support[r.index] : null;
       r.kind = "return";
     }
+  } else if (approachId === "dqn" && Array.isArray(diag.qValues)) {
+    // Raw Q-values: expected returns, frequently negative, never normalised.
+    for (const r of rows) {
+      const v = diag.qValues[r.index];
+      r.value = typeof v === "number" && Number.isFinite(v) ? v : null;
+      r.kind = "return";
+    }
   } else if (approachId === "bc-mlp" && Array.isArray(diag.probs)) {
     for (const r of rows) {
       const p = diag.probs[r.index];
@@ -134,6 +141,42 @@ export function render(el, ctx) {
       + "its decision is a fired rule, not a scored action.";
     el.appendChild(p);
     return { mode: "evolution" };
+  }
+
+  // Warm-up: the teacher is driving while an imitation student watches.
+  // Stating this plainly matters - otherwise the panel implies the student
+  // is choosing, when in fact none of its output is reaching the game.
+  if (diag && diag.warmup && !diag.warmup.ready) {
+    const w = diag.warmup;
+    el.innerHTML = "";
+    const bar = doc.createElement("div");
+    bar.className = "dv-row";
+    const name = doc.createElement("span");
+    name.className = "dv-name";
+    name.textContent = "learning";
+    const track = doc.createElement("div");
+    track.className = "dv-bar";
+    const fill = doc.createElement("i");
+    const pct = Math.min(100, Math.round((w.demos / Math.max(1, w.minDemos)) * 100));
+    fill.style.width = `${pct}%`;
+    track.appendChild(fill);
+    const val = doc.createElement("b");
+    val.className = "dv-val";
+    val.textContent = `${pct}%`;
+    bar.appendChild(name); bar.appendChild(track); bar.appendChild(val);
+    el.appendChild(bar);
+
+    const note = doc.createElement("div");
+    note.className = "dv-note";
+    const acc = w.accuracy === null || w.accuracy === undefined
+      ? "not measured yet" : `${(w.accuracy * 100).toFixed(1)}%`;
+    note.textContent =
+      `TEACHER IS DRIVING — the student is watching, not steering. `
+      + `${w.demos}/${w.minDemos} demonstrations, ${w.steps}/${w.minSteps} training steps, `
+      + `agreement ${acc} (needs ${(w.minAccuracy * 100).toFixed(0)}%). `
+      + `An untrained imitator cancels its own jumps and cannot recover, so it watches first.`;
+    el.appendChild(note);
+    return { mode: "warmup", pct };
   }
 
   const rows = decisionRows(approachId, diag, obs, chosenIndex);

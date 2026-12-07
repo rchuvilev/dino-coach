@@ -115,7 +115,7 @@ export const APPROACHES = [
     name: "Deep Q-Network",
     architecture: "Q-network 12 -> 64 -> 32 -> 6 (linear output)",
     algorithm: "Value-based RL: replay, frozen target, Huber loss",
-    status: "planned",
+    status: "ready",
     architectureVersion: 1,
     algorithmVersion: 1,
     capabilities: caps({ gradientTraining: true, experienceMemory: true }),

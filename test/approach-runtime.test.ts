@@ -4,7 +4,9 @@ import { ApproachRuntime, actionIndexOf, stepReward } from "../examples/dino/vie
 // @ts-ignore
 import { CheckpointStore } from "../examples/dino/viewer/checkpoints.js";
 // @ts-ignore
-import { ACTIONS, ACTION_INDEX } from "../examples/dino/viewer/contracts.js";
+import { ACTIONS, ACTION_INDEX, toVector } from "../examples/dino/viewer/contracts.js";
+// @ts-ignore
+import { featurize } from "../examples/dino/viewer/features.js";
 
 class MemStorage {
   map = new Map<string, string>();
@@ -114,12 +116,10 @@ describe("learning actually happens through the runtime", () => {
       for (let i = 0; i < 6; i++) {
         const o = obs({ gap: i < 3 ? 40 : 300 });
         rt.decide(o);
-        // the teacher jumps when close, runs when far
-        rt.teach(
-          // @ts-ignore - vector produced by the same path drive.js uses
-          rt.lastVector,
-          i < 3 ? ACTION_INDEX.jump : ACTION_INDEX.run,
-        );
+        // Build the vector the way drive.js does. Reading rt.lastVector
+        // here used to work only because the student drove from tick 0;
+        // it is null during warm-up now, which is the correct behaviour.
+        rt.teach(toVector(o, featurize), i < 3 ? ACTION_INDEX.jump : ACTION_INDEX.run);
         rt.observe({ gained: 1, crashed: false });
       }
       rt.endEpisode();

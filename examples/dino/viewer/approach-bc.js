@@ -36,6 +36,12 @@ export const DEFAULTS = {
   batch: 64,
   capacity: 20000,
   validationFraction: 0.2,
+  // Gates before the student is allowed to drive. See ready() for the
+  // deadlock these prevent. Deliberately modest: the point is to exclude a
+  // net that is still essentially random, not to wait for perfection.
+  minSteps: 20,
+  minDemos: 400,
+  minAccuracy: 0.6,
 };
 
 /** Deterministic RNG so initialisation and shuffling are reproducible in
@@ -122,6 +128,39 @@ export class BcMlpPolicy {
       cur = z;
     }
     return { logits: cur, acts };
+  }
+
+  /**
+   * Has this policy seen enough of the teacher to be trusted with control?
+   *
+   * MEASURED BUG this exists to prevent: with random initial weights the
+   * student put 98.9% of its mass on `fastdrop` while airborne. Mid-air the
+   * only legal actions are run and fastdrop, and fastdrop ABORTS THE JUMP -
+   * so it cancelled every takeoff and died on the first obstacle, forever.
+   * It never collected a successful episode to learn from, so it could not
+   * train its way out: a pure deadlock, not slow convergence.
+   *
+   * Imitation has no reward signal, so "explore and recover" is not
+   * available to it the way it is to KNN. The teacher must drive until the
+   * student can actually reproduce it.
+   */
+  ready() {
+    return this.stats.steps >= this.cfg.minSteps
+      && this.dataset.length >= this.cfg.minDemos
+      && (this.stats.lastValAcc === null || this.stats.lastValAcc >= this.cfg.minAccuracy);
+  }
+
+  /** Why it is or is not driving - surfaced in the UI rather than silent. */
+  readiness() {
+    return {
+      ready: this.ready(),
+      steps: this.stats.steps,
+      minSteps: this.cfg.minSteps,
+      demos: this.dataset.length,
+      minDemos: this.cfg.minDemos,
+      accuracy: this.stats.lastValAcc,
+      minAccuracy: this.cfg.minAccuracy,
+    };
   }
 
   predict(obs, mode = "train") {

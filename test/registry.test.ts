@@ -64,7 +64,7 @@ describe("HONESTY: an unimplemented approach is never silently substituted", () 
   test("the approaches claimed ready are exactly the ones with an implementation", () => {
     // Updating this list is a deliberate act: it should fail loudly when an
     // approach is marked ready before its learner exists.
-    expect(readyApproaches().map((a: any) => a.id)).toEqual(["evolution", "knn", "bc-mlp"]);
+    expect(readyApproaches().map((a: any) => a.id)).toEqual(["evolution", "knn", "bc-mlp", "dqn"]);
   });
 });
 

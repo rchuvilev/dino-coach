@@ -24,6 +24,7 @@
 import { ACTIONS, legalActions } from "./contracts.js";
 import { KnnPolicy } from "./approach-knn.js";
 import { BcMlpPolicy } from "./approach-bc.js";
+import { DqnPolicy } from "./approach-dqn.js";
 import { envelope, validateEnvelope } from "./checkpoints.js";
 import { isReady } from "./registry.js";
 
@@ -106,6 +107,7 @@ export class ApproachRuntime {
   #construct(id) {
     if (id === "knn") return new KnnPolicy();
     if (id === "bc-mlp") return new BcMlpPolicy({ seed: 1337 });
+    if (id === "dqn") return new DqnPolicy({ seed: 4242 });
     return null;
   }
 
@@ -120,6 +122,7 @@ export class ApproachRuntime {
     this.policy = null;
     this.lastVector = null;
     this.lastIndex = null;
+    this.lastMask = null;
     this.pendingReward = 0;
   }
 
@@ -163,10 +166,22 @@ export class ApproachRuntime {
    */
   decide(obs) {
     if (!this.active) return null;
+    // An imitation policy that is still essentially random must NOT drive.
+    // Measured: a fresh BC net put 98.9% on `fastdrop` while airborne, which
+    // aborts its own jump - it died on the first obstacle every episode and
+    // so never collected a successful demonstration to learn from. With no
+    // reward signal it cannot explore its way out, so the teacher keeps
+    // control until the student can reproduce it (see BcMlpPolicy.ready()).
+    if (this.policy.ready && !this.policy.ready()) {
+      this.warmup = this.policy.readiness ? this.policy.readiness() : { ready: false };
+      return null;
+    }
+    this.warmup = null;
     const r = this.policy.predict(obs, this.mode);
     this.stats.decisions++;
     this.lastVector = r.vector;
     this.lastIndex = r.index;
+    this.lastMask = r.mask || null;
     return { action: r.action, index: r.index, approach: this.approachId, diag: r };
   }
 
@@ -178,7 +193,12 @@ export class ApproachRuntime {
     if (!this.active || this.lastVector === null) return;
     const reward = stepReward({ gained, crashed });
     if (this.policy.observe) {
-      this.policy.observe({ vector: this.lastVector, index: this.lastIndex, reward });
+      // `terminated` matters for value-based methods: bootstrapping past a
+      // crash teaches that dying is as valuable as surviving.
+      this.policy.observe({
+        vector: this.lastVector, index: this.lastIndex, reward,
+        terminated: !!crashed, mask: this.lastMask,
+      });
     }
     this.pendingReward += reward;
   }
@@ -196,6 +216,8 @@ export class ApproachRuntime {
     if (this.approachId === "knn") {
       const inserted = this.policy.endEpisode();
       result = { inserted, cases: this.policy.cases.length };
+    } else if (this.approachId === "dqn") {
+      result = this.policy.endEpisode();
     } else if (this.approachId === "bc-mlp") {
       // Train on whatever demonstrations have been collected so far.
       const r = this.policy.train({ seed: this.episodeIndex });

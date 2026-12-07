@@ -1251,6 +1251,12 @@ function frame() {
     const vec = toVector(s, featurize);
     approachRuntime.teach(vec, actionIndexOf(evoDecision.action));
     const alt = approachRuntime.decide(s);
+    if (!alt && approachRuntime.warmup) {
+      // Student not competent yet: the TEACHER is driving and the student is
+      // watching. Reported honestly rather than silently looking like the
+      // student is in control.
+      lastPolicyDiag = { active: true, warmup: approachRuntime.warmup };
+    }
     if (alt) {
       d = { ...evoDecision, action: alt.action, approach: alt.approach };
       // Stash the policy's OWN per-action numbers for the decision view.
@@ -1264,6 +1270,7 @@ function frame() {
           : (approachRuntime.policy.lastQuery || {}).perAction,
         support: (approachRuntime.policy.lastQuery || {}).support,
         probs: alt.diag && alt.diag.probs,
+        qValues: alt.diag && alt.diag.q,
         explored: !!(alt.diag && alt.diag.explored),
         unsupported: !!(alt.diag && alt.diag.unsupported),
         index: alt.index,
@@ -1359,7 +1366,9 @@ function paint() {
   if (modeEl) {
     modeEl.textContent = apprId === "evolution"
       ? "rule-based"
-      : apprId === "knn" ? "expected return per action" : "action probability";
+      : apprId === "knn" ? "expected return per action"
+      : apprId === "dqn" ? "Q-value per action (raw, may be negative)"
+      : "action probability";
   }
   overlay(s, cand.g);
 }

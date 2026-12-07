@@ -364,6 +364,25 @@ function migrateGenome(g) {
 }
 
 /** Structural validation: a state can parse and still be unusable. */
+/**
+ * Fields the UI renders directly must never be undefined.
+ *
+ * MEASURED BUG: after adopting a pool champion the EVOLUTION header read
+ * "sundefined · gen 0". share.js install() writes the adopted payload
+ * straight to dino-evolve-v1, and that payload has no `sessions` key; the
+ * one place it is incremented (module load) does not run again on
+ * reloadFromStorage(). Templating `s${S.sessions}` then prints "sundefined".
+ * Defaulted here rather than at the template so every reader benefits.
+ */
+export function normaliseCounters(S2) {
+  if (!S2 || typeof S2 !== "object") return S2;
+  S2.sessions = Number.isFinite(S2.sessions) ? S2.sessions : 0;
+  S2.generation = Number.isFinite(S2.generation) ? S2.generation : 0;
+  S2.episodes = Number.isFinite(S2.episodes) ? S2.episodes : 0;
+  S2.bestEver = Number.isFinite(S2.bestEver) ? S2.bestEver : 0;
+  return S2;
+}
+
 function validate(S) {
   if (!S || typeof S !== "object") return false;
   for (const list of [S.population, S.inProgress]) {
@@ -416,7 +435,11 @@ function load() {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw) {
       const parsed = migrate(JSON.parse(raw));
-      if (validate(parsed)) return parsed;
+      // normalise AFTER migrate and BEFORE validate, so a payload adopted
+      // from the shared pool (which carries no counters) renders as "s0"
+      // rather than "sundefined". Applied in load() so reloadFromStorage()
+      // gets it too - that is the path an adopt actually takes.
+      if (validate(parsed)) return normaliseCounters(parsed);
       // Structurally broken: discard rather than run on it. Silently
       // returning a bad state is what makes a run appear stuck.
       try { localStorage.removeItem(STORE_KEY); } catch { /* ignore */ }

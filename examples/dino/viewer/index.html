@@ -62,6 +62,24 @@ td.n{text-align:right;font-variant-numeric:tabular-nums}
 tr.best td{color:var(--ok)}
 tr.ctrl td{color:var(--warn)}
 #log{font-size:10px;color:var(--dim);max-height:40px;overflow:auto;white-space:pre-wrap;margin-top:4px}
+/* live decision view: one row per action, bar = the policy's own score */
+.dv-row{display:flex;align-items:center;gap:6px;font-size:10px;margin-bottom:2px}
+.dv-name{width:58px;flex:none;color:var(--dim)}
+.dv-bar{flex:1;height:7px;background:#0e1319;border-radius:4px;overflow:hidden}
+.dv-bar i{display:block;height:100%;width:0;background:var(--accent);
+  transition:width .12s linear}
+.dv-val{width:56px;text-align:right;font-variant-numeric:tabular-nums;color:var(--dim)}
+.dv-sup{width:30px;text-align:right;font-size:9px;color:var(--dim);opacity:.7}
+/* the action actually executed this tick */
+.dv-chosen .dv-name{color:var(--ok);font-weight:700}
+.dv-chosen .dv-bar i{background:var(--ok)}
+.dv-chosen .dv-val{color:var(--ok)}
+/* physically impossible right now - never shown as "merely unlikely" */
+.dv-masked{opacity:.32}
+.dv-masked .dv-val{font-style:italic}
+/* legal, but the policy has no experience to judge it: NOT the same as zero */
+.dv-nodata .dv-val{color:var(--warn);font-style:italic}
+.dv-note{font-size:9px;color:var(--dim);margin-top:4px;line-height:1.4}
 .toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%) translateY(120%);
   max-width:min(92vw,460px);padding:12px 16px;border-radius:10px;
   background:linear-gradient(180deg,#123024,#0d2119);border:1px solid #2f7d55;
@@ -163,6 +181,14 @@ tr.ctrl td{color:var(--warn)}
   </div>
   <!-- pre-wrap because describe() emits one labelled line per dimension;
        without it the eight labels collapse into an unreadable paragraph. -->
+  <!-- LIVE decision view: what the selected policy scored for each action
+       on the most recent tick. Empty for evolution, which explains itself
+       through the STRATEGY panel instead. -->
+  <div class="phead" style="margin-top:6px">DECISION
+    <span id="dv-mode" class="tag" style="opacity:.75">—</span>
+  </div>
+  <div id="dv"></div>
+  <div class="phead" style="margin-top:6px">ABOUT THIS APPROACH</div>
   <div id="appr-desc" style="font-size:10px;color:var(--dim);line-height:1.5;
        white-space:pre-wrap;max-height:160px;overflow:auto"></div>
 </section>

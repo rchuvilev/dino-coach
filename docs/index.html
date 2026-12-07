@@ -62,6 +62,24 @@ td.n{text-align:right;font-variant-numeric:tabular-nums}
 tr.best td{color:var(--ok)}
 tr.ctrl td{color:var(--warn)}
 #log{font-size:10px;color:var(--dim);max-height:40px;overflow:auto;white-space:pre-wrap;margin-top:4px}
+/* live decision view: one row per action, bar = the policy's own score */
+.dv-row{display:flex;align-items:center;gap:6px;font-size:10px;margin-bottom:2px}
+.dv-name{width:58px;flex:none;color:var(--dim)}
+.dv-bar{flex:1;height:7px;background:#0e1319;border-radius:4px;overflow:hidden}
+.dv-bar i{display:block;height:100%;width:0;background:var(--accent);
+  transition:width .12s linear}
+.dv-val{width:56px;text-align:right;font-variant-numeric:tabular-nums;color:var(--dim)}
+.dv-sup{width:30px;text-align:right;font-size:9px;color:var(--dim);opacity:.7}
+/* the action actually executed this tick */
+.dv-chosen .dv-name{color:var(--ok);font-weight:700}
+.dv-chosen .dv-bar i{background:var(--ok)}
+.dv-chosen .dv-val{color:var(--ok)}
+/* physically impossible right now - never shown as "merely unlikely" */
+.dv-masked{opacity:.32}
+.dv-masked .dv-val{font-style:italic}
+/* legal, but the policy has no experience to judge it: NOT the same as zero */
+.dv-nodata .dv-val{color:var(--warn);font-style:italic}
+.dv-note{font-size:9px;color:var(--dim);margin-top:4px;line-height:1.4}
 .toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%) translateY(120%);
   max-width:min(92vw,460px);padding:12px 16px;border-radius:10px;
   background:linear-gradient(180deg,#123024,#0d2119);border:1px solid #2f7d55;
@@ -163,6 +181,14 @@ tr.ctrl td{color:var(--warn)}
   </div>
   <!-- pre-wrap because describe() emits one labelled line per dimension;
        without it the eight labels collapse into an unreadable paragraph. -->
+  <!-- LIVE decision view: what the selected policy scored for each action
+       on the most recent tick. Empty for evolution, which explains itself
+       through the STRATEGY panel instead. -->
+  <div class="phead" style="margin-top:6px">DECISION
+    <span id="dv-mode" class="tag" style="opacity:.75">—</span>
+  </div>
+  <div id="dv"></div>
+  <div class="phead" style="margin-top:6px">ABOUT THIS APPROACH</div>
   <div id="appr-desc" style="font-size:10px;color:var(--dim);line-height:1.5;
        white-space:pre-wrap;max-height:160px;overflow:auto"></div>
 </section>
@@ -4427,6 +4453,133 @@ function actionIndexOf(name) {
   return i < 0 ? 0 : i;
 }
 
+// decision-view.js
+function decisionRows(approachId, diag, obs, chosenIndex) {
+  const mask = legalActions(obs || {});
+  const rows = ACTIONS.map((name, i) => ({
+    name,
+    index: i,
+    legal: !!mask[i],
+    chosen: i === chosenIndex,
+    value: null,
+    support: null,
+    kind: "none"
+  }));
+  if (!diag)
+    return rows;
+  if (approachId === "knn" && Array.isArray(diag.perAction)) {
+    for (const r of rows) {
+      const v = diag.perAction[r.index];
+      r.value = typeof v === "number" && Number.isFinite(v) ? v : null;
+      r.support = diag.support ? diag.support[r.index] : null;
+      r.kind = "return";
+    }
+  } else if (approachId === "bc-mlp" && Array.isArray(diag.probs)) {
+    for (const r of rows) {
+      const p = diag.probs[r.index];
+      r.value = typeof p === "number" && Number.isFinite(p) ? p : null;
+      r.kind = "probability";
+    }
+  }
+  return rows;
+}
+function barWidths(rows) {
+  const vals = rows.filter((r) => r.value !== null).map((r) => r.value);
+  if (!vals.length)
+    return rows.map(() => 0);
+  const kind = rows.find((r) => r.value !== null).kind;
+  if (kind === "probability")
+    return rows.map((r) => r.value === null ? 0 : Math.round(r.value * 100));
+  const lo = Math.min(...vals);
+  const hi = Math.max(...vals);
+  const span = hi - lo;
+  return rows.map((r) => {
+    if (r.value === null)
+      return 0;
+    if (span <= 0.000000001)
+      return 50;
+    return Math.round((r.value - lo) / span * 100);
+  });
+}
+function formatValue(row) {
+  if (row.value === null)
+    return row.legal ? "no data" : "—";
+  if (row.kind === "probability")
+    return `${(row.value * 100).toFixed(1)}%`;
+  return row.value.toFixed(3);
+}
+function explain(approachId, diag, rows) {
+  if (approachId === "evolution")
+    return "rule-based — see STRATEGY";
+  if (!diag || !diag.active)
+    return "—";
+  const chosen = rows.find((r) => r.chosen);
+  if (!chosen)
+    return "—";
+  if (diag.explored)
+    return `exploring: ${chosen.name} chosen at random (ε)`;
+  if (chosen.value === null) {
+    return `${chosen.name} — no comparable experience; documented fallback, not an estimate`;
+  }
+  const rivals = rows.filter((r) => r.legal && !r.chosen && r.value !== null).sort((a, b) => b.value - a.value);
+  const runner = rivals[0];
+  if (!runner) {
+    return `${chosen.name} — the only action with any evidence`;
+  }
+  const margin = chosen.value - runner.value;
+  const unit = chosen.kind === "probability" ? "" : " return";
+  const close = Math.abs(margin) < (chosen.kind === "probability" ? 0.05 : 0.02);
+  return close ? `${chosen.name} barely beat ${runner.name} (${margin >= 0 ? "+" : ""}${margin.toFixed(3)}${unit}) — near tie` : `${chosen.name} over ${runner.name} by ${margin.toFixed(3)}${unit}`;
+}
+function render(el, ctx) {
+  if (!el)
+    return null;
+  const doc = ctx.doc || (typeof document !== "undefined" ? document : null);
+  if (!doc)
+    return null;
+  const { approachId, diag, obs, chosenIndex } = ctx;
+  if (approachId === "evolution") {
+    el.innerHTML = "";
+    const p = doc.createElement("div");
+    p.className = "dv-note";
+    p.textContent = "Evolution explains itself in the STRATEGY panel above — " + "its decision is a fired rule, not a scored action.";
+    el.appendChild(p);
+    return { mode: "evolution" };
+  }
+  const rows = decisionRows(approachId, diag, obs, chosenIndex);
+  const widths = barWidths(rows);
+  el.innerHTML = "";
+  for (let i = 0;i < rows.length; i++) {
+    const r = rows[i];
+    const line = doc.createElement("div");
+    line.className = "dv-row" + (r.chosen ? " dv-chosen" : "") + (!r.legal ? " dv-masked" : "") + (r.legal && r.value === null ? " dv-nodata" : "");
+    const name = doc.createElement("span");
+    name.className = "dv-name";
+    name.textContent = r.name;
+    const bar = doc.createElement("div");
+    bar.className = "dv-bar";
+    const fill = doc.createElement("i");
+    fill.style.width = r.legal ? `${widths[i]}%` : "0%";
+    bar.appendChild(fill);
+    const val = doc.createElement("b");
+    val.className = "dv-val";
+    val.textContent = !r.legal ? "masked" : formatValue(r);
+    const sup = doc.createElement("span");
+    sup.className = "dv-sup";
+    sup.textContent = r.support === null || r.support === undefined ? "" : `${r.support}★`;
+    line.appendChild(name);
+    line.appendChild(bar);
+    line.appendChild(val);
+    line.appendChild(sup);
+    el.appendChild(line);
+  }
+  const why = doc.createElement("div");
+  why.className = "dv-note";
+  why.textContent = explain(approachId, diag, rows);
+  el.appendChild(why);
+  return { mode: approachId, rows, widths };
+}
+
 // mlp.js
 var tfg = () => typeof window !== "undefined" ? window.tf : undefined;
 var ready = null;
@@ -5729,6 +5882,7 @@ var approachRuntime = new ApproachRuntime({
   store: new CheckpointStore,
   log: (m, k, d) => log(m, k || "system", d)
 });
+var lastPolicyDiag = null;
 var jumpLatched = false;
 var jumpStartX = null;
 var jumpStartY = null;
@@ -6459,8 +6613,18 @@ function frame() {
     const vec = toVector(s, featurize2);
     approachRuntime.teach(vec, actionIndexOf(evoDecision.action));
     const alt = approachRuntime.decide(s);
-    if (alt)
+    if (alt) {
       d = { ...evoDecision, action: alt.action, approach: alt.approach };
+      lastPolicyDiag = {
+        active: true,
+        perAction: alt.diag && alt.diag.perAction ? alt.diag.perAction : (approachRuntime.policy.lastQuery || {}).perAction,
+        support: (approachRuntime.policy.lastQuery || {}).support,
+        probs: alt.diag && alt.diag.probs,
+        explored: !!(alt.diag && alt.diag.explored),
+        unsupported: !!(alt.diag && alt.diag.unsupported),
+        index: alt.index
+      };
+    }
   }
   if (!s.airborne && d.action !== "duck") {
     const rr = R();
@@ -6525,6 +6689,17 @@ function paint() {
   $("f-air").className = "flag" + (s.airborne ? " on" : "");
   $("pname").textContent = candName(cand);
   renderRules(d.rule, s, cand.g);
+  const apprId = approachRuntime.approachId;
+  render($("dv"), {
+    approachId: apprId,
+    diag: lastPolicyDiag,
+    obs: s,
+    chosenIndex: lastPolicyDiag ? lastPolicyDiag.index : actionIndexOf(d.action)
+  });
+  const modeEl = $("dv-mode");
+  if (modeEl) {
+    modeEl.textContent = apprId === "evolution" ? "rule-based" : apprId === "knn" ? "expected return per action" : "action probability";
+  }
   overlay(s, cand.g);
 }
 function verifyLiveness() {

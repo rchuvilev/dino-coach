@@ -12,6 +12,7 @@ import { CheckpointStore } from "./checkpoints.js";
 import { getApproach } from "./registry.js";
 import { ApproachRuntime, actionIndexOf } from "./approach-runtime.js";
 import { toVector } from "./contracts.js";
+import * as decisionView from "./decision-view.js";
 import { featurize } from "./features.js";
 import { JumpModel } from "./mlp.js";
 import { LogStore } from "./logstore.js";
@@ -265,6 +266,10 @@ const approachRuntime = new ApproachRuntime({
   store: new CheckpointStore(),
   log: (m, k, d) => log(m, k || "system", d),
 });
+
+/** The selected policy's per-action numbers for the most recent decision,
+ *  captured at decision time so the painter cannot show a later tick's. */
+let lastPolicyDiag = null;
 
 let jumpLatched = false;
 
@@ -1246,7 +1251,24 @@ function frame() {
     const vec = toVector(s, featurize);
     approachRuntime.teach(vec, actionIndexOf(evoDecision.action));
     const alt = approachRuntime.decide(s);
-    if (alt) d = { ...evoDecision, action: alt.action, approach: alt.approach };
+    if (alt) {
+      d = { ...evoDecision, action: alt.action, approach: alt.approach };
+      // Stash the policy's OWN per-action numbers for the decision view.
+      // Captured here, at the moment of the decision, because predict()
+      // overwrites them on the next tick and the painter runs at ~20fps -
+      // reading them later would show a different tick's reasoning.
+      lastPolicyDiag = {
+        active: true,
+        perAction: alt.diag && alt.diag.perAction
+          ? alt.diag.perAction
+          : (approachRuntime.policy.lastQuery || {}).perAction,
+        support: (approachRuntime.policy.lastQuery || {}).support,
+        probs: alt.diag && alt.diag.probs,
+        explored: !!(alt.diag && alt.diag.explored),
+        unsupported: !!(alt.diag && alt.diag.unsupported),
+        index: alt.index,
+      };
+    }
   }
   // safety: never leave the dino stuck ducking on the ground, which silently
   // disables jumping for the rest of the episode
@@ -1323,6 +1345,22 @@ function paint() {
   $("f-air").className = "flag" + (s.airborne ? " on" : "");
   $("pname").textContent = candName(cand);
   renderRules(d.rule, s, cand.g);
+  // Live per-action view for the selected approach (F24/F32). Evolution
+  // renders a short pointer to STRATEGY rather than inventing scores it
+  // does not compute.
+  const apprId = approachRuntime.approachId;
+  decisionView.render($("dv"), {
+    approachId: apprId,
+    diag: lastPolicyDiag,
+    obs: s,
+    chosenIndex: lastPolicyDiag ? lastPolicyDiag.index : actionIndexOf(d.action),
+  });
+  const modeEl = $("dv-mode");
+  if (modeEl) {
+    modeEl.textContent = apprId === "evolution"
+      ? "rule-based"
+      : apprId === "knn" ? "expected return per action" : "action probability";
+  }
   overlay(s, cand.g);
 }
 

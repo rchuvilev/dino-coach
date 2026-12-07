@@ -3267,7 +3267,7 @@ var APPROACHES = [
     name: "Deep Q-Network",
     architecture: "Q-network 12 -> 64 -> 32 -> 6 (linear output)",
     algorithm: "Value-based RL: replay, frozen target, Huber loss",
-    status: "planned",
+    status: "ready",
     architectureVersion: 1,
     algorithmVersion: 1,
     capabilities: caps({ gradientTraining: true, experienceMemory: true }),
@@ -3989,7 +3989,10 @@ var DEFAULTS2 = {
   eps: 0.00000001,
   batch: 64,
   capacity: 20000,
-  validationFraction: 0.2
+  validationFraction: 0.2,
+  minSteps: 20,
+  minDemos: 400,
+  minAccuracy: 0.6
 };
 function mulberry32(a) {
   return function() {
@@ -4074,6 +4077,20 @@ class BcMlpPolicy {
       cur = z;
     }
     return { logits: cur, acts };
+  }
+  ready() {
+    return this.stats.steps >= this.cfg.minSteps && this.dataset.length >= this.cfg.minDemos && (this.stats.lastValAcc === null || this.stats.lastValAcc >= this.cfg.minAccuracy);
+  }
+  readiness() {
+    return {
+      ready: this.ready(),
+      steps: this.stats.steps,
+      minSteps: this.cfg.minSteps,
+      demos: this.dataset.length,
+      minDemos: this.cfg.minDemos,
+      accuracy: this.stats.lastValAcc,
+      minAccuracy: this.cfg.minAccuracy
+    };
   }
   predict(obs, mode = "train") {
     const vector = toVector(obs, featurize2);
@@ -4300,6 +4317,313 @@ class BcMlpPolicy {
   }
 }
 
+// approach-dqn.js
+var ARCHITECTURE_VERSION3 = 1;
+var ALGORITHM_VERSION3 = 1;
+var LAYERS2 = [FEATURE_COUNT, 64, 32, ACTION_COUNT];
+var DEFAULTS3 = {
+  lr: 0.001,
+  gamma: 0.99,
+  batch: 64,
+  replayCapacity: 20000,
+  warmup: 500,
+  targetSync: 500,
+  epsStart: 1,
+  epsEnd: 0.05,
+  epsDecaySteps: 20000,
+  huberDelta: 1,
+  updatesPerEpisode: 20
+};
+function zeros2(n) {
+  return new Float64Array(n);
+}
+function heInit2(rows, cols, rnd) {
+  const w = new Float64Array(rows * cols);
+  const s = Math.sqrt(2 / cols);
+  for (let i = 0;i < w.length; i++) {
+    const u = Math.max(0.000000000001, rnd());
+    const v = rnd();
+    w[i] = Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v) * s;
+  }
+  return w;
+}
+
+class QNet {
+  constructor(seed) {
+    const rnd = mulberry32(seed);
+    this.W = [];
+    this.b = [];
+    this.mW = [];
+    this.vW = [];
+    this.mB = [];
+    this.vB = [];
+    for (let l = 0;l < LAYERS2.length - 1; l++) {
+      const inp = LAYERS2[l], out = LAYERS2[l + 1];
+      this.W.push(heInit2(out, inp, rnd));
+      this.b.push(zeros2(out));
+      this.mW.push(zeros2(out * inp));
+      this.vW.push(zeros2(out * inp));
+      this.mB.push(zeros2(out));
+      this.vB.push(zeros2(out));
+    }
+    this.t = 0;
+  }
+  forward(x) {
+    const acts = [x];
+    let cur = x;
+    for (let l = 0;l < this.W.length; l++) {
+      const inp = LAYERS2[l], out = LAYERS2[l + 1];
+      const z = new Float64Array(out);
+      const W = this.W[l], b = this.b[l];
+      for (let o = 0;o < out; o++) {
+        let s = b[o];
+        const base = o * inp;
+        for (let i = 0;i < inp; i++)
+          s += W[base + i] * cur[i];
+        z[o] = l < this.W.length - 1 ? Math.max(0, s) : s;
+      }
+      acts.push(z);
+      cur = z;
+    }
+    return { q: cur, acts };
+  }
+  copyFrom(other) {
+    for (let l = 0;l < this.W.length; l++) {
+      this.W[l].set(other.W[l]);
+      this.b[l].set(other.b[l]);
+    }
+  }
+  weightNorm() {
+    let s = 0;
+    for (const w of this.W)
+      for (const v of w)
+        s += v * v;
+    return Math.sqrt(s);
+  }
+}
+
+class DqnPolicy {
+  constructor(opts = {}) {
+    this.cfg = { ...DEFAULTS3, ...opts };
+    this.online = new QNet(opts.seed ?? 4242);
+    this.target = new QNet(opts.seed ?? 4242);
+    this.target.copyFrom(this.online);
+    this.replay = [];
+    this.rng = opts.rng || Math.random;
+    this.envSteps = 0;
+    this.stats = {
+      steps: 0,
+      episodes: 0,
+      targetSyncs: 0,
+      lastLoss: null,
+      lastTdError: null,
+      epsilon: this.cfg.epsStart
+    };
+    this.lastQ = null;
+    this.pending = null;
+  }
+  get epsilon() {
+    const { epsStart, epsEnd, epsDecaySteps } = this.cfg;
+    const f = Math.min(1, this.envSteps / Math.max(1, epsDecaySteps));
+    return epsStart + (epsEnd - epsStart) * f;
+  }
+  predict(obs, mode = "train") {
+    const vector = toVector(obs, featurize2);
+    const mask = legalActions(obs);
+    const { q } = this.online.forward(vector);
+    const qArr = Array.from(q);
+    this.lastQ = qArr;
+    const eps = this.epsilon;
+    this.stats.epsilon = eps;
+    if (mode === "train" && this.rng() < eps) {
+      const legal = mask.map((m, i) => m ? i : -1).filter((i) => i >= 0);
+      const idx2 = legal[Math.min(legal.length - 1, Math.floor(this.rng() * legal.length))];
+      return { action: ACTIONS[idx2], index: idx2, explored: true, vector, q: qArr, mask };
+    }
+    const idx = argmaxLegal(qArr, mask);
+    return { action: ACTIONS[idx], index: idx, vector, q: qArr, mask };
+  }
+  observe(t) {
+    if (this.pending) {
+      this.#push({
+        s: this.pending.s,
+        a: this.pending.a,
+        r: this.pending.r,
+        s2: t.vector,
+        done: false,
+        mask2: t.mask || null
+      });
+    }
+    this.pending = { s: t.vector, a: t.index, r: t.reward };
+    this.envSteps++;
+    if (t.terminated) {
+      this.#push({ s: this.pending.s, a: this.pending.a, r: this.pending.r, s2: null, done: true, mask2: null });
+      this.pending = null;
+    }
+  }
+  #push(tr) {
+    this.replay.push(tr);
+    if (this.replay.length > this.cfg.replayCapacity)
+      this.replay.shift();
+  }
+  #huberGrad(err) {
+    const d = this.cfg.huberDelta;
+    return Math.max(-d, Math.min(d, err));
+  }
+  trainStep(seed) {
+    if (this.replay.length < this.cfg.warmup)
+      return null;
+    const rnd = mulberry32(seed ?? (this.stats.steps + 1) * 7919);
+    const B = Math.min(this.cfg.batch, this.replay.length);
+    const batch = [];
+    for (let i = 0;i < B; i++) {
+      batch.push(this.replay[Math.floor(rnd() * this.replay.length)]);
+    }
+    const gW = this.online.W.map((w) => zeros2(w.length));
+    const gB = this.online.b.map((b) => zeros2(b.length));
+    let loss = 0, tdSum = 0;
+    for (const tr of batch) {
+      const { q, acts } = this.online.forward(tr.s);
+      let targetVal = tr.r;
+      if (!tr.done && tr.s2) {
+        const { q: q2 } = this.target.forward(tr.s2);
+        let best = -Infinity;
+        for (let i = 0;i < q2.length; i++) {
+          if (tr.mask2 && !tr.mask2[i])
+            continue;
+          if (q2[i] > best)
+            best = q2[i];
+        }
+        if (!Number.isFinite(best))
+          best = 0;
+        targetVal = tr.r + this.cfg.gamma * best;
+      }
+      const err = q[tr.a] - targetVal;
+      tdSum += Math.abs(err);
+      loss += 0.5 * Math.min(err * err, 2 * this.cfg.huberDelta * Math.abs(err));
+      let delta = new Float64Array(ACTION_COUNT);
+      delta[tr.a] = this.#huberGrad(err);
+      for (let l = this.online.W.length - 1;l >= 0; l--) {
+        const inp = LAYERS2[l], out = LAYERS2[l + 1];
+        const a = acts[l], W = this.online.W[l];
+        const gw = gW[l], gb = gB[l];
+        const next = new Float64Array(inp);
+        for (let o = 0;o < out; o++) {
+          const dv = delta[o];
+          if (dv === 0)
+            continue;
+          gb[o] += dv;
+          const base = o * inp;
+          for (let i = 0;i < inp; i++) {
+            gw[base + i] += dv * a[i];
+            next[i] += dv * W[base + i];
+          }
+        }
+        if (l > 0) {
+          const prev = acts[l];
+          for (let i = 0;i < inp; i++)
+            if (prev[i] <= 0)
+              next[i] = 0;
+        }
+        delta = next;
+      }
+    }
+    this.online.t++;
+    const bc1 = 1 - Math.pow(0.9, this.online.t);
+    const bc2 = 1 - Math.pow(0.999, this.online.t);
+    for (let l = 0;l < this.online.W.length; l++) {
+      this.#adam(this.online.W[l], gW[l], this.online.mW[l], this.online.vW[l], B, bc1, bc2);
+      this.#adam(this.online.b[l], gB[l], this.online.mB[l], this.online.vB[l], B, bc1, bc2);
+    }
+    this.stats.steps++;
+    this.stats.lastLoss = loss / B;
+    this.stats.lastTdError = tdSum / B;
+    if (this.stats.steps % this.cfg.targetSync === 0) {
+      this.target.copyFrom(this.online);
+      this.stats.targetSyncs++;
+    }
+    return this.stats.lastLoss;
+  }
+  #adam(param, grad, m, v, n, bc1, bc2) {
+    const lr = this.cfg.lr;
+    for (let i = 0;i < param.length; i++) {
+      const g = grad[i] / n;
+      m[i] = 0.9 * m[i] + 0.1 * g;
+      v[i] = 0.999 * v[i] + 0.001 * g * g;
+      param[i] -= lr * (m[i] / bc1) / (Math.sqrt(v[i] / bc2) + 0.00000001);
+    }
+  }
+  resetEpisode() {
+    this.pending = null;
+  }
+  endEpisode() {
+    this.stats.episodes++;
+    let last = null;
+    for (let i = 0;i < this.cfg.updatesPerEpisode; i++) {
+      const l = this.trainStep(this.stats.steps + i);
+      if (l !== null)
+        last = l;
+    }
+    this.pending = null;
+    return { loss: last, replay: this.replay.length, epsilon: this.epsilon, steps: this.stats.steps };
+  }
+  diagnostics() {
+    return {
+      approachId: "dqn",
+      qValues: this.lastQ,
+      replay: this.replay.length,
+      replayCapacity: this.cfg.replayCapacity,
+      weightNorm: this.online.weightNorm(),
+      warmupRemaining: Math.max(0, this.cfg.warmup - this.replay.length),
+      ...this.stats
+    };
+  }
+  exportCheckpoint() {
+    return {
+      approachId: "dqn",
+      architectureVersion: ARCHITECTURE_VERSION3,
+      algorithmVersion: ALGORITHM_VERSION3,
+      layers: LAYERS2.slice(),
+      cfg: { ...this.cfg },
+      online: { W: this.online.W.map((w) => Array.from(w)), b: this.online.b.map((x) => Array.from(x)), t: this.online.t },
+      target: { W: this.target.W.map((w) => Array.from(w)), b: this.target.b.map((x) => Array.from(x)) },
+      envSteps: this.envSteps,
+      stats: { ...this.stats }
+    };
+  }
+  importCheckpoint(cp) {
+    if (!cp || cp.approachId !== "dqn")
+      throw new Error("not a dqn checkpoint");
+    if (cp.architectureVersion !== ARCHITECTURE_VERSION3) {
+      throw new Error(`architecture v${cp.architectureVersion} != v${ARCHITECTURE_VERSION3}`);
+    }
+    if (!Array.isArray(cp.layers) || cp.layers.join(",") !== LAYERS2.join(",")) {
+      throw new Error(`layer shape ${cp.layers} != ${LAYERS2}`);
+    }
+    for (const w of cp.online.W)
+      for (const v of w)
+        if (!Number.isFinite(v))
+          throw new Error("non-finite weight");
+    this.cfg = { ...DEFAULTS3, ...cp.cfg };
+    this.online.W = cp.online.W.map((w) => Float64Array.from(w));
+    this.online.b = cp.online.b.map((x) => Float64Array.from(x));
+    this.online.t = cp.online.t | 0;
+    if (cp.target) {
+      this.target.W = cp.target.W.map((w) => Float64Array.from(w));
+      this.target.b = cp.target.b.map((x) => Float64Array.from(x));
+    } else {
+      this.target.copyFrom(this.online);
+    }
+    this.envSteps = cp.envSteps | 0;
+    if (cp.stats)
+      this.stats = { ...this.stats, ...cp.stats };
+  }
+  dispose() {
+    this.replay = [];
+    this.pending = null;
+  }
+}
+
 // approach-runtime.js
 var REWARD = {
   perDistance: 0.01,
@@ -4349,6 +4673,8 @@ class ApproachRuntime {
       return new KnnPolicy;
     if (id === "bc-mlp")
       return new BcMlpPolicy({ seed: 1337 });
+    if (id === "dqn")
+      return new DqnPolicy({ seed: 4242 });
     return null;
   }
   #teardown() {
@@ -4363,6 +4689,7 @@ class ApproachRuntime {
     this.policy = null;
     this.lastVector = null;
     this.lastIndex = null;
+    this.lastMask = null;
     this.pendingReward = 0;
   }
   #restore() {
@@ -4397,10 +4724,16 @@ class ApproachRuntime {
   decide(obs) {
     if (!this.active)
       return null;
+    if (this.policy.ready && !this.policy.ready()) {
+      this.warmup = this.policy.readiness ? this.policy.readiness() : { ready: false };
+      return null;
+    }
+    this.warmup = null;
     const r = this.policy.predict(obs, this.mode);
     this.stats.decisions++;
     this.lastVector = r.vector;
     this.lastIndex = r.index;
+    this.lastMask = r.mask || null;
     return { action: r.action, index: r.index, approach: this.approachId, diag: r };
   }
   observe({ gained, crashed }) {
@@ -4408,7 +4741,13 @@ class ApproachRuntime {
       return;
     const reward = stepReward({ gained, crashed });
     if (this.policy.observe) {
-      this.policy.observe({ vector: this.lastVector, index: this.lastIndex, reward });
+      this.policy.observe({
+        vector: this.lastVector,
+        index: this.lastIndex,
+        reward,
+        terminated: !!crashed,
+        mask: this.lastMask
+      });
     }
     this.pendingReward += reward;
   }
@@ -4421,6 +4760,8 @@ class ApproachRuntime {
     if (this.approachId === "knn") {
       const inserted = this.policy.endEpisode();
       result = { inserted, cases: this.policy.cases.length };
+    } else if (this.approachId === "dqn") {
+      result = this.policy.endEpisode();
     } else if (this.approachId === "bc-mlp") {
       const r = this.policy.train({ seed: this.episodeIndex });
       if (r.batches)
@@ -4472,6 +4813,12 @@ function decisionRows(approachId, diag, obs, chosenIndex) {
       const v = diag.perAction[r.index];
       r.value = typeof v === "number" && Number.isFinite(v) ? v : null;
       r.support = diag.support ? diag.support[r.index] : null;
+      r.kind = "return";
+    }
+  } else if (approachId === "dqn" && Array.isArray(diag.qValues)) {
+    for (const r of rows) {
+      const v = diag.qValues[r.index];
+      r.value = typeof v === "number" && Number.isFinite(v) ? v : null;
       r.kind = "return";
     }
   } else if (approachId === "bc-mlp" && Array.isArray(diag.probs)) {
@@ -4545,6 +4892,34 @@ function render(el, ctx) {
     p.textContent = "Evolution explains itself in the STRATEGY panel above — " + "its decision is a fired rule, not a scored action.";
     el.appendChild(p);
     return { mode: "evolution" };
+  }
+  if (diag && diag.warmup && !diag.warmup.ready) {
+    const w = diag.warmup;
+    el.innerHTML = "";
+    const bar = doc.createElement("div");
+    bar.className = "dv-row";
+    const name = doc.createElement("span");
+    name.className = "dv-name";
+    name.textContent = "learning";
+    const track = doc.createElement("div");
+    track.className = "dv-bar";
+    const fill = doc.createElement("i");
+    const pct = Math.min(100, Math.round(w.demos / Math.max(1, w.minDemos) * 100));
+    fill.style.width = `${pct}%`;
+    track.appendChild(fill);
+    const val = doc.createElement("b");
+    val.className = "dv-val";
+    val.textContent = `${pct}%`;
+    bar.appendChild(name);
+    bar.appendChild(track);
+    bar.appendChild(val);
+    el.appendChild(bar);
+    const note = doc.createElement("div");
+    note.className = "dv-note";
+    const acc = w.accuracy === null || w.accuracy === undefined ? "not measured yet" : `${(w.accuracy * 100).toFixed(1)}%`;
+    note.textContent = `TEACHER IS DRIVING — the student is watching, not steering. ` + `${w.demos}/${w.minDemos} demonstrations, ${w.steps}/${w.minSteps} training steps, ` + `agreement ${acc} (needs ${(w.minAccuracy * 100).toFixed(0)}%). ` + `An untrained imitator cancels its own jumps and cannot recover, so it watches first.`;
+    el.appendChild(note);
+    return { mode: "warmup", pct };
   }
   const rows = decisionRows(approachId, diag, obs, chosenIndex);
   const widths = barWidths(rows);
@@ -6613,6 +6988,9 @@ function frame() {
     const vec = toVector(s, featurize2);
     approachRuntime.teach(vec, actionIndexOf(evoDecision.action));
     const alt = approachRuntime.decide(s);
+    if (!alt && approachRuntime.warmup) {
+      lastPolicyDiag = { active: true, warmup: approachRuntime.warmup };
+    }
     if (alt) {
       d = { ...evoDecision, action: alt.action, approach: alt.approach };
       lastPolicyDiag = {
@@ -6620,6 +6998,7 @@ function frame() {
         perAction: alt.diag && alt.diag.perAction ? alt.diag.perAction : (approachRuntime.policy.lastQuery || {}).perAction,
         support: (approachRuntime.policy.lastQuery || {}).support,
         probs: alt.diag && alt.diag.probs,
+        qValues: alt.diag && alt.diag.q,
         explored: !!(alt.diag && alt.diag.explored),
         unsupported: !!(alt.diag && alt.diag.unsupported),
         index: alt.index
@@ -6698,7 +7077,7 @@ function paint() {
   });
   const modeEl = $("dv-mode");
   if (modeEl) {
-    modeEl.textContent = apprId === "evolution" ? "rule-based" : apprId === "knn" ? "expected return per action" : "action probability";
+    modeEl.textContent = apprId === "evolution" ? "rule-based" : apprId === "knn" ? "expected return per action" : apprId === "dqn" ? "Q-value per action (raw, may be negative)" : "action probability";
   }
   overlay(s, cand.g);
 }

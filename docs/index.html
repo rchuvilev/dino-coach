@@ -144,6 +144,30 @@ tr.ctrl td{color:var(--warn)}
 </section>
 
 <section class="panel">
+  <div class="phead">LEARNING APPROACH
+    <span id="appr-state" class="tag">—</span>
+    <span id="appr-caps" class="tag" style="opacity:.75">—</span>
+  </div>
+  <div class="ctl" style="margin-bottom:5px">
+    <select id="approach" title="which learning approach drives the agent"></select>
+    <button id="appr-reset" title="reset ONLY this approach's local branch">Reset branch</button>
+    <label style="color:var(--dim);font-size:10px;display:flex;gap:4px;align-items:center">
+      nickname <input id="nick" maxlength="32" placeholder="anonymous"
+        style="background:var(--panel);color:var(--fg);border:1px solid var(--line);
+               border-radius:6px;padding:3px 7px;font:inherit;width:110px">
+    </label>
+    <label style="color:var(--dim);font-size:10px;display:flex;gap:4px;align-items:center"
+           title="attribute published improvements to this nickname">
+      <input id="nick-consent" type="checkbox"> attribute my contributions
+    </label>
+  </div>
+  <!-- pre-wrap because describe() emits one labelled line per dimension;
+       without it the eight labels collapse into an unreadable paragraph. -->
+  <div id="appr-desc" style="font-size:10px;color:var(--dim);line-height:1.5;
+       white-space:pre-wrap;max-height:160px;overflow:auto"></div>
+</section>
+
+<section class="panel">
   <div class="phead">SHARED POOL <span id="pool-state" class="tag">offline</span></div>
   <div class="stats">
     <span>pool best <b id="pool-best">—</b></span>
@@ -3079,6 +3103,573 @@ if (typeof window !== "undefined") {
 }
 var _internals = { KEY, SCHEMA, MIN_RUNS, MAX_BYTES, MLP_DIM, cfg, CAS_LUA };
 
+// contracts.js
+var ACTIONS = ["run", "jump", "jumpLow", "jumpHigh", "duck", "fastdrop"];
+var ACTION_COUNT = ACTIONS.length;
+var ACTION_INDEX = Object.freeze(ACTIONS.reduce((m, a, i) => {
+  m[a] = i;
+  return m;
+}, {}));
+
+// registry.js
+function caps(o = {}) {
+  return {
+    genome: false,
+    gradientTraining: false,
+    experienceMemory: false,
+    recurrentState: false,
+    attention: false,
+    actionChunk: false,
+    localPlasticity: false,
+    spikes: false,
+    actorCritic: false,
+    ...o
+  };
+}
+var APPROACHES = [
+  {
+    id: "evolution",
+    name: "Evolution (hybrid)",
+    architecture: "Priority rules + evolved genome + KNN + MLP",
+    algorithm: "Mutation / selection against a measured champion",
+    status: "ready",
+    architectureVersion: 1,
+    algorithmVersion: 1,
+    capabilities: caps({ genome: true, experienceMemory: true, gradientTraining: true }),
+    description: {
+      what: "The original hybrid agent: hand-written priority rules whose thresholds are an evolved genome, corrected by a KNN memory of past takeoffs and an MLP that predicts whether a jump will clear.",
+      how: "A challenger is the champion plus one measured change. It plays, and is kept only if it beats the champion's running mean - not its lucky record.",
+      changes: "21 clamped genome fields, the KNN sample base, and the MLP weights.",
+      inherits: "The full genome, the KNN base and the MLP weights from its parent.",
+      autonomy: "High - it learns from its own play with no teacher.",
+      cost: "Low. No gradient steps on the critical path; the MLP trains in short bursts.",
+      limits: "The rule skeleton is hand-written, so it can only search within the shape a human already imposed. Prone to local optima.",
+      potential: "The strongest baseline in this project by a wide margin, and the teacher for behavioural cloning."
+    }
+  },
+  {
+    id: "knn",
+    name: "KNN experience policy",
+    architecture: "Instance-based memory over normalised observations",
+    algorithm: "Distance-weighted return estimate per action",
+    status: "ready",
+    architectureVersion: 1,
+    algorithmVersion: 1,
+    capabilities: caps({ experienceMemory: true }),
+    description: {
+      what: "Not a neural network at all. It remembers situations it has actually been in, and acts like the nearest ones that went well.",
+      how: "Each stored case is an observation, the action taken and the return that followed. For each legal action it averages the returns of the nearest cases, weighted by distance, and needs a minimum number of supporting cases before it will trust the estimate.",
+      changes: "The case base: what is stored, and the returns attached to it.",
+      inherits: "The case base, the feature normalisation, K and the retrieval configuration.",
+      autonomy: "High, given exploration and a reward signal.",
+      cost: "Low to medium - it grows with the number of stored cases, which is why the base is capped.",
+      limits: "Generalises only as far as its nearest neighbour. A situation unlike anything stored gets an unsupported estimate, and it falls back rather than guessing.",
+      potential: "A direct probe of how much of this game is solvable by memory alone."
+    }
+  },
+  {
+    id: "bc-mlp",
+    name: "MLP + Behavioural Cloning",
+    architecture: "Feed-forward 12 -> 64 -> 32 -> 6",
+    algorithm: "Supervised imitation (categorical cross-entropy, Adam)",
+    status: "ready",
+    architectureVersion: 1,
+    algorithmVersion: 1,
+    capabilities: caps({ gradientTraining: true }),
+    description: {
+      what: "A small network trained to copy a teacher - the frozen Evolution champion - rather than to maximise reward.",
+      how: "The teacher plays, every (observation, action) pair is recorded, and the network is trained by gradient descent to predict the teacher's action. Episodes are split into train and validation so the reported accuracy is not measured on what it memorised.",
+      changes: "All weights and biases, by backpropagation.",
+      inherits: "Weights, the optimiser configuration, the normalisation and the identity of the teacher it copied.",
+      autonomy: "Limited BY DESIGN. It has no reward signal, so it cannot discover anything its teacher never did.",
+      cost: "Low - 3 334 parameters, trained in short synchronous bursts between episodes.",
+      limits: "Covariate shift: it is trained on states the TEACHER visits, so its own mistakes take it somewhere it was never taught. It is not guaranteed to match, let alone beat, the teacher.",
+      potential: "A fast warm start, and an honest demonstration of what imitation can and cannot do."
+    }
+  },
+  {
+    id: "dqn",
+    name: "Deep Q-Network",
+    architecture: "Q-network 12 -> 64 -> 32 -> 6 (linear output)",
+    algorithm: "Value-based RL: replay, frozen target, Huber loss",
+    status: "planned",
+    architectureVersion: 1,
+    algorithmVersion: 1,
+    capabilities: caps({ gradientTraining: true, experienceMemory: true }),
+    description: {
+      what: "Learns the expected future score of each action, then takes the best one.",
+      how: "Stores transitions in a replay buffer, samples minibatches, and regresses towards r + gamma * max Q of the next state, using a frozen copy of the network to compute that target so it is not chasing its own tail.",
+      changes: "Q-network weights; the target network follows on a delay.",
+      inherits: "Online weights, target weights, optimiser state and the exploration schedule.",
+      autonomy: "High - it learns from its own reward, with no teacher required.",
+      cost: "Low to medium: one forward pass per tick, plus replay minibatches between episodes.",
+      limits: "Overestimates values, and is sensitive to the exploration schedule.",
+      potential: "A strong candidate for a discrete-action game this small - a hypothesis, not a promise."
+    }
+  },
+  {
+    id: "ppo",
+    name: "PPO",
+    architecture: "Actor-critic, shared trunk 12 -> 64 -> 32",
+    algorithm: "On-policy clipped policy-gradient with GAE",
+    status: "planned",
+    architectureVersion: 1,
+    algorithmVersion: 1,
+    capabilities: caps({ gradientTraining: true, actorCritic: true }),
+    description: {
+      what: "Adjusts the policy directly, in steps small enough that it cannot destroy what already works.",
+      how: "Collects a rollout under the current policy, estimates advantages with GAE, and maximises a clipped objective so a single update cannot move the policy too far.",
+      changes: "Actor and critic weights.",
+      inherits: "All weights and the optimiser state - but never a stale rollout.",
+      autonomy: "High - it improves purely from its own collected rollouts.",
+      cost: "Medium: a rollout must be collected in full before any update can be made.",
+      limits: "On-policy, so every datum is thrown away after a few epochs. Less sample-efficient than replay-based methods.",
+      potential: "The standard against which the experimental approaches here should be read."
+    }
+  },
+  {
+    id: "gru-ppo",
+    name: "GRU + recurrent PPO",
+    architecture: "GRU (hidden 32-64) feeding an actor-critic",
+    algorithm: "PPO over contiguous sequences with truncated BPTT",
+    status: "planned",
+    architectureVersion: 1,
+    algorithmVersion: 1,
+    capabilities: caps({ gradientTraining: true, actorCritic: true, recurrentState: true }),
+    description: {
+      what: "PPO with a memory, so a decision can depend on what came before, not only on the current frame.",
+      how: "A hidden state is carried between ticks and trained on contiguous sequences, not on shuffled individual ticks, which would destroy the very ordering the memory exists to exploit.",
+      changes: "Recurrent, actor and critic weights.",
+      inherits: "All weights. The in-episode hidden state is deliberately NOT inherited - it belongs to one episode.",
+      autonomy: "High, with the same reward-driven loop as PPO.",
+      cost: "Medium, and above plain PPO: sequences must be replayed in order for BPTT.",
+      limits: "This environment is close to fully observable, so memory may simply be unnecessary here. That is a result worth measuring, not a flaw to hide.",
+      potential: "Earns its keep under partial observability."
+    }
+  },
+  {
+    id: "transformer",
+    name: "Tiny Transformer",
+    architecture: "Causal attention, 1-2 layers, context 16-32, action chunks",
+    algorithm: "BC pre-training, then PPO on its own rollouts",
+    status: "planned",
+    architectureVersion: 1,
+    algorithmVersion: 1,
+    capabilities: caps({ gradientTraining: true, attention: true, actionChunk: true, actorCritic: true }),
+    description: {
+      what: "Attends over a window of recent observations and emits a short plan of several actions at once.",
+      how: "A causal mask ensures position t can only attend to positions <= t, so no future information can leak into a decision.",
+      changes: "Attention projections, embeddings, feed-forward layers and heads.",
+      inherits: "All trainable weights and the architecture configuration.",
+      autonomy: "High once RL is enabled.",
+      cost: "The highest here - attention over a context window, every tick, in a browser.",
+      limits: "A miniature conceptual analogy of large action-chunking models, not a copy of one. It should NOT be expected to beat a plain MLP on a game this small.",
+      potential: "Research value: it makes attention and action chunking visible on something you can watch."
+    }
+  },
+  {
+    id: "adaptive",
+    name: "Adaptive stateful network",
+    architecture: "Recurrent neurons with per-neuron dynamic thresholds",
+    algorithm: "Reward-modulated local plasticity + neuroevolution",
+    status: "planned",
+    architectureVersion: 1,
+    algorithmVersion: 1,
+    capabilities: caps({ genome: true, recurrentState: true, localPlasticity: true }),
+    description: {
+      what: "Biologically inspired neurons that carry their own state and adapt DURING an episode, not only between episodes.",
+      how: "Each neuron has a decaying activation and a dynamic threshold. Synapses keep an eligibility trace, and a reward signal converts that trace into a weight change. Evolution tunes the slow, heritable parameters.",
+      changes: "Fast in-episode synaptic changes, and slow consolidated weights.",
+      inherits: "Consolidated weights, per-neuron parameters and the plasticity rules. Fast state resets each episode.",
+      autonomy: "Experimental - plausible in principle, unproven in this environment.",
+      cost: "To be measured honestly once implemented, not estimated in advance.",
+      limits: "Local plasticity has no guarantee of improving a global objective. This is a hypothesis under test.",
+      potential: "Probes whether neuron-level adaptation buys anything here. A negative result is a real result."
+    }
+  },
+  {
+    id: "snn",
+    name: "Spiking network",
+    architecture: "Leaky integrate-and-fire neurons, rate-coded input",
+    algorithm: "Reward-modulated STDP",
+    status: "planned",
+    architectureVersion: 1,
+    algorithmVersion: 1,
+    capabilities: caps({ spikes: true, localPlasticity: true, recurrentState: true }),
+    description: {
+      what: "Neurons that communicate with discrete spikes instead of continuous numbers.",
+      how: "Membrane potentials integrate input with leak and fire when they cross a threshold. Weights change according to the relative TIMING of pre- and post-synaptic spikes, gated by reward.",
+      changes: "Synaptic weights and thresholds.",
+      inherits: "Weights, thresholds, time constants and the encoding configuration. Membrane state is transient.",
+      autonomy: "Experimental - local learning rules carry no global guarantee.",
+      cost: "Depends on simulation substeps. A browser is not neuromorphic hardware, and this will not be fast.",
+      limits: "Spike-timing rules are notoriously finicky. If it does not improve within the budget, that will be reported as measured, not disguised.",
+      potential: "Research value: local, event-driven learning made visible."
+    }
+  }
+];
+var BY_ID = new Map(APPROACHES.map((a) => [a.id, a]));
+function getApproach(id) {
+  return BY_ID.get(id) || null;
+}
+function isReady(id) {
+  const a = BY_ID.get(id);
+  return !!a && a.status === "ready";
+}
+var ALIASES = { "": "evolution", hybrid: "evolution", default: "evolution", legacy: "evolution" };
+function resolveId(id) {
+  const raw = typeof id === "string" ? id.trim() : "";
+  const aliased = ALIASES[raw] || raw;
+  return isReady(aliased) ? aliased : "evolution";
+}
+var DEFAULT_APPROACH = "evolution";
+function namespaceOf(id, benchmarkVersion) {
+  const a = BY_ID.get(id);
+  if (!a)
+    return null;
+  return `${a.id}/a${a.architectureVersion}/b${benchmarkVersion}`;
+}
+
+// benchmark.js
+var BENCHMARK_VERSION = 1;
+var EVAL_SEEDS = Object.freeze(Array.from({ length: 32 }, (_, i) => 20973 * (i + 1) + 40503));
+var HELDOUT_SEEDS = Object.freeze(Array.from({ length: 16 }, (_, i) => 31262 * (i + 101) + 12123));
+
+// checkpoints.js
+var STORE_PREFIX = "dino-approach";
+var IDENTITY_KEY = "dino-contributor-v1";
+var MAX_CHECKPOINT_BYTES = 400000;
+function storage(custom) {
+  if (custom)
+    return custom;
+  try {
+    if (typeof localStorage !== "undefined")
+      return localStorage;
+  } catch {}
+  return null;
+}
+function checksum(str) {
+  let h = 2166136261;
+  for (let i = 0;i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+function keyFor(approachId, slot) {
+  const ns = namespaceOf(approachId, BENCHMARK_VERSION);
+  return ns ? `${STORE_PREFIX}/${ns}/${slot}` : null;
+}
+function validateEnvelope(env, expectedApproach) {
+  if (!env || typeof env !== "object")
+    return { valid: false, reason: "not an object" };
+  if (!env.approachId)
+    return { valid: false, reason: "no approachId" };
+  if (expectedApproach && env.approachId !== expectedApproach) {
+    return { valid: false, reason: `checkpoint is for ${env.approachId}, not ${expectedApproach}` };
+  }
+  if (!env.payload || typeof env.payload !== "object")
+    return { valid: false, reason: "no payload" };
+  const size = JSON.stringify(env.payload).length;
+  if (size > MAX_CHECKPOINT_BYTES) {
+    return { valid: false, reason: `checkpoint too large (${size} > ${MAX_CHECKPOINT_BYTES})` };
+  }
+  if (env.checksum) {
+    const actual = checksum(JSON.stringify(env.payload));
+    if (actual !== env.checksum) {
+      return { valid: false, reason: `checksum ${actual} != ${env.checksum} - corrupt or edited` };
+    }
+  }
+  return { valid: true, reason: "ok", size };
+}
+
+class CheckpointStore {
+  constructor(opts = {}) {
+    this.ls = storage(opts.storage);
+  }
+  #read(key) {
+    if (!this.ls || !key)
+      return null;
+    try {
+      const raw = this.ls.getItem(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+  #write(key, value) {
+    if (!this.ls || !key)
+      return { ok: false, reason: "no storage" };
+    try {
+      this.ls.setItem(key, JSON.stringify(value));
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, reason: String(e && e.name || e) };
+    }
+  }
+  loadChampion(approachId) {
+    const env = this.#read(keyFor(approachId, "champion"));
+    if (!env)
+      return null;
+    const v = validateEnvelope(env, approachId);
+    return v.valid ? env : null;
+  }
+  saveChampion(approachId, env) {
+    const v = validateEnvelope(env, approachId);
+    if (!v.valid)
+      return { ok: false, reason: v.reason };
+    return this.#write(keyFor(approachId, "champion"), env);
+  }
+  loadChallenger(approachId) {
+    const env = this.#read(keyFor(approachId, "challenger"));
+    if (!env)
+      return null;
+    return validateEnvelope(env, approachId).valid ? env : null;
+  }
+  saveChallenger(approachId, env) {
+    return this.#write(keyFor(approachId, "challenger"), env);
+  }
+  loadPending(approachId) {
+    return this.#read(keyFor(approachId, "pending"));
+  }
+  savePending(approachId, env) {
+    return this.#write(keyFor(approachId, "pending"), env);
+  }
+  clearPending(approachId) {
+    if (this.ls) {
+      try {
+        this.ls.removeItem(keyFor(approachId, "pending"));
+      } catch {}
+    }
+  }
+  loadLineage(approachId) {
+    const l = this.#read(keyFor(approachId, "lineage"));
+    return Array.isArray(l) ? l : [];
+  }
+  appendLineage(approachId, entry, cap = 200) {
+    const l = this.loadLineage(approachId);
+    l.unshift(entry);
+    return this.#write(keyFor(approachId, "lineage"), l.slice(0, cap));
+  }
+  resetApproach(approachId) {
+    if (!this.ls)
+      return { ok: false, reason: "no storage" };
+    for (const slot of ["champion", "challenger", "pending", "lineage"]) {
+      try {
+        this.ls.removeItem(keyFor(approachId, slot));
+      } catch {}
+    }
+    return { ok: true };
+  }
+  ownedKeys() {
+    if (!this.ls)
+      return [];
+    const out = [];
+    for (let i = 0;i < this.ls.length; i++) {
+      const k = this.ls.key(i);
+      if (k && k.startsWith(STORE_PREFIX + "/"))
+        out.push(k);
+    }
+    return out;
+  }
+}
+function randomUid() {
+  try {
+    if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+      const b = new Uint8Array(8);
+      crypto.getRandomValues(b);
+      return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+    }
+  } catch {}
+  return (Date.now().toString(16) + Math.random().toString(16).slice(2)).slice(0, 16);
+}
+function loadIdentity(ls) {
+  const s = storage(ls);
+  if (!s)
+    return null;
+  try {
+    const raw = s.getItem(IDENTITY_KEY);
+    if (!raw)
+      return null;
+    const o = JSON.parse(raw);
+    return o && typeof o === "object" && o.uid ? o : null;
+  } catch {
+    return null;
+  }
+}
+function saveIdentity(patch, ls) {
+  const s = storage(ls);
+  if (!s)
+    return { ok: false, reason: "no storage" };
+  const cur = loadIdentity(s) || { uid: randomUid(), createdAt: Date.now(), consent: false };
+  const next = {
+    ...cur,
+    ...patch,
+    nickname: typeof patch.nickname === "string" ? patch.nickname.slice(0, 32).trim() : cur.nickname,
+    updatedAt: Date.now()
+  };
+  try {
+    s.setItem(IDENTITY_KEY, JSON.stringify(next));
+    return { ok: true, identity: next };
+  } catch (e) {
+    return { ok: false, reason: String(e && e.name || e) };
+  }
+}
+function anonymous() {
+  return { uid: null, nickname: "anonymous", consent: false };
+}
+function attributionSnapshot(identity) {
+  if (!identity || !identity.consent)
+    return anonymous();
+  return {
+    uid: identity.uid || null,
+    nickname: identity.nickname || "anonymous",
+    consent: true
+  };
+}
+
+// approach-ui.js
+var SELECTION_KEY = "dino-approach-selected-v1";
+function readStorage(key) {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+function writeStorage(key, value) {
+  try {
+    if (typeof localStorage !== "undefined")
+      localStorage.setItem(key, value);
+  } catch {}
+}
+function loadSelection() {
+  return resolveId(readStorage(SELECTION_KEY) || DEFAULT_APPROACH);
+}
+function saveSelection(id) {
+  const resolved = resolveId(id);
+  writeStorage(SELECTION_KEY, resolved);
+  return resolved;
+}
+function buildOptions(select, doc) {
+  const d = doc || (typeof document !== "undefined" ? document : null);
+  if (!select || !d)
+    return [];
+  select.innerHTML = "";
+  const built = [];
+  for (const a of APPROACHES) {
+    const opt = d.createElement("option");
+    opt.value = a.id;
+    const ready = a.status === "ready";
+    opt.textContent = ready ? a.name : `${a.name} — not implemented yet`;
+    opt.disabled = !ready;
+    select.appendChild(opt);
+    built.push({ id: a.id, disabled: !ready, label: opt.textContent });
+  }
+  return built;
+}
+function describe(id) {
+  const a = getApproach(id);
+  if (!a)
+    return "unknown approach";
+  const d = a.description;
+  const status = a.status === "ready" ? "" : `
+STATUS  Not implemented yet. It cannot be selected, and nothing else is substituted for it.`;
+  return [
+    `${a.name} — ${a.architecture}`,
+    `ALGORITHM  ${a.algorithm}`,
+    `WHAT       ${d.what}`,
+    `HOW        ${d.how}`,
+    `CHANGES    ${d.changes}`,
+    `INHERITS   ${d.inherits}`,
+    `AUTONOMY   ${d.autonomy}`,
+    `COST       ${d.cost}`,
+    `LIMITS     ${d.limits}`,
+    `POTENTIAL  ${d.potential}`
+  ].join(`
+`) + status;
+}
+function capabilityLabel(id) {
+  const a = getApproach(id);
+  if (!a)
+    return "—";
+  const on = Object.entries(a.capabilities).filter(([, v]) => v).map(([k]) => k);
+  return on.length ? on.join(" · ") : "no special capabilities";
+}
+function mount(deps) {
+  const $ = deps.$;
+  const doc = deps.doc || (typeof document !== "undefined" ? document : null);
+  const select = $("approach");
+  const descEl = $("appr-desc");
+  const stateEl = $("appr-state");
+  const capsEl = $("appr-caps");
+  const nickEl = $("nick");
+  const consentEl = $("nick-consent");
+  const resetEl = $("appr-reset");
+  let selected = loadSelection();
+  function paint() {
+    const a = getApproach(selected);
+    if (select)
+      select.value = selected;
+    if (descEl)
+      descEl.textContent = describe(selected);
+    if (capsEl)
+      capsEl.textContent = capabilityLabel(selected);
+    if (stateEl) {
+      const ready = isReady(selected);
+      stateEl.textContent = ready ? `${a.name} · active` : `${a.name} · unavailable`;
+      stateEl.className = "tag " + (ready ? "live" : "warn");
+    }
+  }
+  if (select) {
+    select.onchange = () => {
+      const wanted = select.value;
+      if (!isReady(wanted)) {
+        select.value = selected;
+        if (stateEl) {
+          stateEl.textContent = `${getApproach(wanted)?.name || wanted} is not implemented yet`;
+          stateEl.className = "tag warn";
+        }
+        if (descEl)
+          descEl.textContent = describe(wanted);
+        return;
+      }
+      selected = saveSelection(wanted);
+      paint();
+      if (deps.onChange)
+        deps.onChange(selected);
+    };
+  }
+  const identity = loadIdentity() || null;
+  if (nickEl) {
+    nickEl.value = identity && identity.nickname || "";
+    nickEl.onchange = () => {
+      saveIdentity({ nickname: nickEl.value });
+    };
+  }
+  if (consentEl) {
+    consentEl.checked = !!(identity && identity.consent);
+    consentEl.onchange = () => {
+      saveIdentity({ consent: !!consentEl.checked, nickname: nickEl ? nickEl.value : undefined });
+    };
+  }
+  if (resetEl && deps.onResetBranch) {
+    resetEl.onclick = () => deps.onResetBranch(selected);
+  }
+  if (select && doc)
+    buildOptions(select, doc);
+  paint();
+  return {
+    get selected() {
+      return selected;
+    },
+    paint,
+    attribution() {
+      return attributionSnapshot(loadIdentity());
+    }
+  };
+}
+
 // features.js
 var S = {
   gap: 60,
@@ -3683,6 +4274,15 @@ function migrateGenome(g) {
   }
   return null;
 }
+function normaliseCounters(S2) {
+  if (!S2 || typeof S2 !== "object")
+    return S2;
+  S2.sessions = Number.isFinite(S2.sessions) ? S2.sessions : 0;
+  S2.generation = Number.isFinite(S2.generation) ? S2.generation : 0;
+  S2.episodes = Number.isFinite(S2.episodes) ? S2.episodes : 0;
+  S2.bestEver = Number.isFinite(S2.bestEver) ? S2.bestEver : 0;
+  return S2;
+}
 function validate2(S2) {
   if (!S2 || typeof S2 !== "object")
     return false;
@@ -3734,7 +4334,7 @@ function load() {
     if (raw) {
       const parsed = migrate(JSON.parse(raw));
       if (validate2(parsed))
-        return parsed;
+        return normaliseCounters(parsed);
       try {
         localStorage.removeItem(STORE_KEY);
       } catch {}
@@ -5793,9 +6393,27 @@ if (resetBtn) {
     }).catch(() => {});
   };
 }
+var checkpointStore = new CheckpointStore;
+var approachPanel = mount({
+  $,
+  onChange(id) {
+    const a = getApproach(id);
+    log(`approach: ${a ? a.name : id}`, "system");
+  },
+  onResetBranch(id) {
+    if (id === "evolution") {
+      log("use Reset to restart the hybrid agent's own evolution", "system");
+      return;
+    }
+    checkpointStore.resetApproach(id);
+    log(`reset local branch: ${id}`, "system");
+  }
+});
 setTimeout(() => {
   const r = R();
   $("status").textContent = r ? "ready" : "no runner";
+  if (approachPanel)
+    approachPanel.paint();
   log(r ? `restored: session ${currentState().sessions}, gen ${currentState().generation}, best ever ${currentState().bestEver}` : "Runner missing");
   if (r) {
     for (let i = 0;i < 3; i++)

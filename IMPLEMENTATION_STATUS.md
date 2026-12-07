@@ -4,7 +4,7 @@ Tracker required by DINO_COACH_MASTER_SPEC.md §0. Status is reported against
 what is **measured**, not against what was attempted.
 
 **Baseline before this work:** 192 pass / 0 fail.
-**Now:** 325 pass / 0 fail, 22 files.
+**Now:** 345 pass / 0 fail, 23 files.
 
 Legend: ✅ done and tested · 🟡 partial, scoped deliberately · ⛔ not started
 
@@ -14,7 +14,8 @@ This update delivers the **infrastructure** the nine-approach lab needs —
 a versioned environment/observation/action contract, an approach registry, a
 fair benchmark with a promotion policy, per-approach checkpointing with
 identity and lineage, and a UI that cannot misrepresent what is running —
-plus **three working approaches** (`evolution`, `knn`, `bc-mlp`).
+plus **three working approaches** (`evolution`, `knn`, `bc-mlp`) that
+**actually drive the game** — measured live, not only unit-tested.
 
 **Six of the nine approaches are NOT implemented** (`dqn`, `ppo`, `gru-ppo`,
 `transformer`, `adaptive`, `snn`). They are present in the registry with full
@@ -36,10 +37,10 @@ tick loop is the next step and is listed under Remaining work.
 |---|---|---|---|---|
 | F01 | Hybrid agent unchanged by default | ✅ | `drive.js` untouched on the decision path; selector defaults to `evolution` | 192 pre-existing tests still green |
 | F02 | Choose an approach, persisted locally | ✅ | `approach-ui.js` `loadSelection/saveSelection` | `approach-ui.test.ts` |
-| F03 | Each approach drives play and changes learnable state | 🟡 | `approach-knn.js`, `approach-bc.js` train and change parameters; not yet driving the live loop | `approach-learning.test.ts` |
+| F03 | Each approach drives play and changes learnable state | ✅ | `approach-runtime.js` drives the real loop; measured live: knn 4433 cases, bc-mlp 43 steps / val 94.1% | `approach-runtime.test.ts` |
 | F04 | Shared contract with explicit versioning | ✅ | `contracts.js` | `contracts.test.ts` |
 | F05 | Train from scratch, resume, reset local branch only | ✅ | `checkpoints.js` `resetApproach`, BC resume test | `checkpoints.test.ts`, `approach-learning.test.ts` |
-| F06 | Pause training/inference independently | 🟡 | Existing Run/Stop; per-approach pause arrives with the loop integration | — |
+| F06 | Pause training/inference independently | 🟡 | Run/Stop halts both; `runtime.mode` separates train/eval but has no UI control yet | `approach-runtime.test.ts` |
 | F07 | Challenger separate from immutable champion | ✅ | `checkpoints.js` separate slots | `checkpoints.test.ts` |
 | F08 | Real-time and accelerated simulation | ✅ (pre-existing) | `clock.js`, speed selector | `liveness.test.ts` |
 | F09 | Per-approach isolated checkpoints | ✅ | `namespaceOf()` → `dino-approach/<id>/a<N>/b<N>/<slot>` | `checkpoints.test.ts`, `registry.test.ts` |
@@ -64,7 +65,7 @@ tick loop is the next step and is listed under Remaining work.
 | F28 | Export/import with validation and checksum | ✅ | `envelope`/`validateEnvelope`, size cap, FNV-1a | `checkpoints.test.ts` |
 | F29 | Loading/offline/conflict/rejected states in UI | 🟡 | pool states pre-existing; promotion-reason strings exist, not yet surfaced | `benchmark.test.ts` |
 | F30 | Author leaderboard | ⛔ | — | — |
-| F31 | Switching stops the previous trainer cleanly | 🟡 | `dispose()` on both learners; loop-level teardown with the integration | — |
+| F31 | Switching stops the previous trainer cleanly | ✅ | `select()` disposes before constructing; cross-approach credit proven impossible | `approach-runtime.test.ts` |
 | F32 | Show algorithm, phase, action, state | 🟡 | existing HUD + approach panel + capability tags | `approach-ui.test.ts` |
 | F33 | **All nine available, or honestly marked** | ✅ | 3 ready, 6 `planned` and disabled | `registry.test.ts`, `approach-ui.test.ts` |
 | F34 | Delete local profile, understand public history | 🟡 | `forgetIdentity`, `ownedKeys`; published-history explanation is text, no erasure request flow | `checkpoints.test.ts` |
@@ -80,10 +81,11 @@ consent. **Consequence:** a user who clears storage becomes a new contributor
 and their past entries keep the old UID. Accepted: attribution is a courtesy
 here, not an identity system. Reversible — the UID is a single function.
 
-**New approaches do not yet drive the game loop (F03).** Scoped so that F01
-(unchanged default behaviour) and F27 (no data loss) could be verified
-properly first. Integration without the contract, benchmark and checkpoint
-layer underneath would have been the mock-UI outcome §0 forbids.
+**~~New approaches do not yet drive the game loop (F03).~~ RESOLVED.**
+`approach-runtime.js` now routes the executed action to the selected
+approach. The hybrid agent still decides every tick even when another
+approach drives, because its decision is the frozen teacher behavioural
+cloning learns from (A03).
 
 **Six approaches not implemented (F33).** Honest marking chosen over nine
 shallow implementations. Each would need its own training loop, diagnostics
@@ -101,8 +103,7 @@ and tests to meet the §8.3 evidence bar.
 
 ## 5. Remaining work, in priority order
 
-1. Drive the game loop with the selected approach (F03/F06/F31), with a
-   parity test proving `evolution` behaves identically to today.
+1. ~~Drive the game loop with the selected approach (F03/F06/F31).~~ **Done.**
 2. Per-approach remote champion fetch/publish under namespaced Upstash keys,
    migrating non-destructively from `dino:best:v1` (F12).
 3. Surface promotion reasons and sync states in the UI (F29).

@@ -3110,6 +3110,55 @@ var ACTION_INDEX = Object.freeze(ACTIONS.reduce((m, a, i) => {
   m[a] = i;
   return m;
 }, {}));
+function legalActions(obs) {
+  const airborne = !!(obs && obs.airborne);
+  return ACTIONS.map((a) => {
+    if (a === "run")
+      return true;
+    if (a === "jump" || a === "jumpLow" || a === "jumpHigh")
+      return !airborne;
+    if (a === "fastdrop")
+      return airborne;
+    if (a === "duck")
+      return !airborne;
+    return true;
+  });
+}
+function fallbackAction(mask) {
+  const i = mask.findIndex(Boolean);
+  return i < 0 ? ACTION_INDEX.run : i;
+}
+function argmaxLegal(scores, mask) {
+  let best = -1;
+  let bestVal = -Infinity;
+  for (let i = 0;i < scores.length; i++) {
+    if (!mask[i])
+      continue;
+    const v = scores[i];
+    if (!Number.isFinite(v))
+      continue;
+    if (v > bestVal) {
+      bestVal = v;
+      best = i;
+    }
+  }
+  return best < 0 ? fallbackAction(mask) : best;
+}
+var NEUTRAL_ARC = 10;
+var NO_OBSTACLE = 99999;
+function toVector(obs, featurize2) {
+  const gap = obs.gap >= NO_OBSTACLE ? NO_OBSTACLE : obs.gap;
+  const next = obs.gap2 >= NO_OBSTACLE ? null : obs.gap2 - obs.gap;
+  return featurize2({
+    gap: gap >= NO_OBSTACLE ? 400 : gap,
+    speed: obs.speed,
+    width: obs.width,
+    next,
+    high: !!obs.high,
+    wide: !!obs.wide,
+    arcVel: NEUTRAL_ARC
+  });
+}
 
 // registry.js
 function caps(o = {}) {
@@ -3356,9 +3405,27 @@ function checksum(str) {
   }
   return h.toString(16).padStart(8, "0");
 }
+function checkpointId(approachId, payload) {
+  return `${approachId}-${checksum(JSON.stringify(payload))}`;
+}
 function keyFor(approachId, slot) {
   const ns = namespaceOf(approachId, BENCHMARK_VERSION);
   return ns ? `${STORE_PREFIX}/${ns}/${slot}` : null;
+}
+function envelope({ approachId, payload, benchmark, contributor, parentCheckpointId, achievedAt }) {
+  const body = {
+    approachId,
+    payload,
+    benchmark: benchmark || null,
+    contributor: contributor || null,
+    parentCheckpointId: parentCheckpointId || null,
+    achievedAt: achievedAt ?? Date.now(),
+    savedAt: Date.now(),
+    benchmarkVersion: BENCHMARK_VERSION
+  };
+  body.id = checkpointId(approachId, payload);
+  body.checksum = checksum(JSON.stringify(payload));
+  return body;
 }
 function validateEnvelope(env, expectedApproach) {
   if (!env || typeof env !== "object")
@@ -3722,6 +3789,643 @@ function featurize2(s) {
   ];
 }
 var FEATURE_COUNT = FEATURE_NAMES.length;
+
+// approach-knn.js
+var ARCHITECTURE_VERSION = 1;
+var ALGORITHM_VERSION = 1;
+var DEFAULTS = {
+  k: 5,
+  epsilon: 0.1,
+  gamma: 0.95,
+  capacity: 20000,
+  minSupport: 2
+};
+var UNIFORM = null;
+function dist2(a, b, w) {
+  let s = 0;
+  for (let i = 0;i < a.length; i++) {
+    const d = a[i] - b[i];
+    s += w ? w[i] * d * d : d * d;
+  }
+  return s;
+}
+
+class KnnPolicy {
+  constructor(opts = {}) {
+    this.cfg = { ...DEFAULTS, ...opts };
+    this.weights = opts.weights || UNIFORM;
+    this.cases = [];
+    this.pending = [];
+    this.rng = opts.rng || Math.random;
+    this.stats = { episodes: 0, inserted: 0, evicted: 0, explores: 0, exploits: 0, unsupported: 0 };
+    this.lastQuery = null;
+  }
+  estimate(vector) {
+    const k = Math.max(1, this.cfg.k | 0);
+    const scored = this.cases.map((c) => ({ c, d2: dist2(vector, c.x, this.weights) }));
+    scored.sort((p, q) => p.d2 - q.d2);
+    const perAction = new Array(ACTION_COUNT).fill(null);
+    const support = new Array(ACTION_COUNT).fill(0);
+    const neighbours = new Array(ACTION_COUNT).fill(null).map(() => []);
+    for (const { c, d2 } of scored) {
+      if (neighbours[c.a].length >= k)
+        continue;
+      neighbours[c.a].push({ c, d2 });
+    }
+    for (let a = 0;a < ACTION_COUNT; a++) {
+      const ns = neighbours[a];
+      support[a] = ns.length;
+      if (ns.length < this.cfg.minSupport)
+        continue;
+      let num = 0;
+      let den = 0;
+      for (const { c, d2 } of ns) {
+        const w = 1 / (1 + Math.sqrt(d2));
+        num += w * c.g;
+        den += w;
+      }
+      perAction[a] = den > 0 ? num / den : null;
+    }
+    return { perAction, support, neighbours };
+  }
+  predict(obs, mode = "train") {
+    const vector = toVector(obs, featurize2);
+    const mask = legalActions(obs);
+    const { perAction, support } = this.estimate(vector);
+    this.lastQuery = { vector, perAction, support };
+    if (mode === "train" && this.rng() < this.cfg.epsilon) {
+      this.stats.explores++;
+      const legal = mask.map((m, i) => m ? i : -1).filter((i) => i >= 0);
+      const idx2 = legal[Math.min(legal.length - 1, Math.floor(this.rng() * legal.length))];
+      return { action: ACTIONS[idx2], index: idx2, explored: true, vector };
+    }
+    const known = perAction.map((v, i) => mask[i] && v !== null ? v : -Infinity);
+    if (!known.some(Number.isFinite)) {
+      this.stats.unsupported++;
+      return { action: "run", index: 0, unsupported: true, vector };
+    }
+    this.stats.exploits++;
+    const idx = argmaxLegal(known, mask);
+    return { action: ACTIONS[idx], index: idx, vector };
+  }
+  observe(t) {
+    this.pending.push({ x: t.vector, a: t.index, r: t.reward });
+  }
+  endEpisode() {
+    let g = 0;
+    const batch = [];
+    for (let i = this.pending.length - 1;i >= 0; i--) {
+      const p = this.pending[i];
+      g = p.r + this.cfg.gamma * g;
+      batch.push({ x: p.x, a: p.a, g });
+    }
+    this.pending = [];
+    for (const c of batch)
+      this.#insert(c);
+    this.stats.episodes++;
+    return batch.length;
+  }
+  #insert(c) {
+    this.cases.push(c);
+    this.stats.inserted++;
+    if (this.cases.length > this.cfg.capacity)
+      this.#evict();
+  }
+  #evict() {
+    const counts = new Array(ACTION_COUNT).fill(0);
+    for (const c of this.cases)
+      counts[c.a]++;
+    let worstAction = 0;
+    for (let a = 1;a < ACTION_COUNT; a++)
+      if (counts[a] > counts[worstAction])
+        worstAction = a;
+    const idx = this.cases.findIndex((c) => c.a === worstAction);
+    this.cases.splice(idx >= 0 ? idx : 0, 1);
+    this.stats.evicted++;
+  }
+  resetEpisode() {
+    this.pending = [];
+  }
+  diagnostics() {
+    const counts = new Array(ACTION_COUNT).fill(0);
+    for (const c of this.cases)
+      counts[c.a]++;
+    return {
+      approachId: "knn",
+      samples: this.cases.length,
+      capacity: this.cfg.capacity,
+      perAction: this.lastQuery ? this.lastQuery.perAction : null,
+      support: this.lastQuery ? this.lastQuery.support : null,
+      actionCounts: counts,
+      ...this.stats
+    };
+  }
+  exportCheckpoint() {
+    return {
+      approachId: "knn",
+      architectureVersion: ARCHITECTURE_VERSION,
+      algorithmVersion: ALGORITHM_VERSION,
+      cfg: { ...this.cfg },
+      weights: this.weights,
+      cases: this.cases.map((c) => ({ x: c.x.map((v) => Math.round(v * 1e4) / 1e4), a: c.a, g: Math.round(c.g * 1000) / 1000 })),
+      stats: { ...this.stats }
+    };
+  }
+  importCheckpoint(cp) {
+    if (!cp || cp.approachId !== "knn")
+      throw new Error("not a knn checkpoint");
+    if (cp.architectureVersion !== ARCHITECTURE_VERSION) {
+      throw new Error(`architecture v${cp.architectureVersion} != v${ARCHITECTURE_VERSION}`);
+    }
+    if (!Array.isArray(cp.cases))
+      throw new Error("checkpoint has no case base");
+    this.cfg = { ...DEFAULTS, ...cp.cfg };
+    this.weights = cp.weights || UNIFORM;
+    this.cases = cp.cases.map((c) => ({ x: c.x.slice(), a: c.a | 0, g: +c.g }));
+    if (cp.stats)
+      this.stats = { ...this.stats, ...cp.stats };
+    this.pending = [];
+  }
+  dispose() {
+    this.cases = [];
+    this.pending = [];
+  }
+}
+
+// approach-bc.js
+var ARCHITECTURE_VERSION2 = 1;
+var ALGORITHM_VERSION2 = 1;
+var LAYERS = [FEATURE_COUNT, 64, 32, ACTION_COUNT];
+var DEFAULTS2 = {
+  lr: 0.001,
+  beta1: 0.9,
+  beta2: 0.999,
+  eps: 0.00000001,
+  batch: 64,
+  capacity: 20000,
+  validationFraction: 0.2
+};
+function mulberry32(a) {
+  return function() {
+    a |= 0;
+    a = a + 1831565813 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function zeros(n) {
+  return new Float64Array(n);
+}
+function heInit(rows, cols, rnd) {
+  const w = new Float64Array(rows * cols);
+  const s = Math.sqrt(2 / cols);
+  for (let i = 0;i < w.length; i++) {
+    const u = Math.max(0.000000000001, rnd());
+    const v = rnd();
+    w[i] = Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v) * s;
+  }
+  return w;
+}
+function softmax(logits) {
+  let max = -Infinity;
+  for (const v of logits)
+    if (v > max)
+      max = v;
+  let sum = 0;
+  const out = new Array(logits.length);
+  for (let i = 0;i < logits.length; i++) {
+    out[i] = Math.exp(logits[i] - max);
+    sum += out[i];
+  }
+  for (let i = 0;i < out.length; i++)
+    out[i] /= sum;
+  return out;
+}
+
+class BcMlpPolicy {
+  constructor(opts = {}) {
+    this.cfg = { ...DEFAULTS2, ...opts };
+    const rnd = mulberry32(opts.seed ?? 12345);
+    this.W = [];
+    this.b = [];
+    this.mW = [];
+    this.vW = [];
+    this.mB = [];
+    this.vB = [];
+    for (let l = 0;l < LAYERS.length - 1; l++) {
+      const inp = LAYERS[l];
+      const out = LAYERS[l + 1];
+      this.W.push(heInit(out, inp, rnd));
+      this.b.push(zeros(out));
+      this.mW.push(zeros(out * inp));
+      this.vW.push(zeros(out * inp));
+      this.mB.push(zeros(out));
+      this.vB.push(zeros(out));
+    }
+    this.t = 0;
+    this.dataset = [];
+    this.teacherId = opts.teacherId || null;
+    this.stats = { steps: 0, samples: 0, lastLoss: null, lastValAcc: null, episodes: 0 };
+  }
+  forward(x) {
+    const acts = [x];
+    let cur = x;
+    for (let l = 0;l < this.W.length; l++) {
+      const inp = LAYERS[l];
+      const out = LAYERS[l + 1];
+      const z = new Float64Array(out);
+      const W = this.W[l];
+      const b = this.b[l];
+      for (let o = 0;o < out; o++) {
+        let s = b[o];
+        const base = o * inp;
+        for (let i = 0;i < inp; i++)
+          s += W[base + i] * cur[i];
+        z[o] = l < this.W.length - 1 ? Math.max(0, s) : s;
+      }
+      acts.push(z);
+      cur = z;
+    }
+    return { logits: cur, acts };
+  }
+  predict(obs, mode = "train") {
+    const vector = toVector(obs, featurize2);
+    const mask = legalActions(obs);
+    const { logits } = this.forward(vector);
+    const probs = softmax(Array.from(logits));
+    let z = 0;
+    const masked = probs.map((p, i) => mask[i] ? p : 0);
+    for (const p of masked)
+      z += p;
+    const norm = z > 0 ? masked.map((p) => p / z) : masked;
+    const idx = argmaxLegal(norm, mask);
+    this.lastProbs = norm;
+    return { action: ACTIONS[idx], index: idx, probs: norm, vector, mode };
+  }
+  addDemonstration(vector, actionIndex, episode) {
+    this.dataset.push({ x: Float64Array.from(vector), a: actionIndex | 0, episode: episode | 0 });
+    if (this.dataset.length > this.cfg.capacity)
+      this.dataset.shift();
+    this.stats.samples = this.dataset.length;
+  }
+  #isValidation(episode) {
+    const h = Math.imul(episode ^ 2654435769, 2246822507) >>> 0;
+    return h % 1000 / 1000 < this.cfg.validationFraction;
+  }
+  split() {
+    const train = [];
+    const val = [];
+    for (const s of this.dataset)
+      (this.#isValidation(s.episode) ? val : train).push(s);
+    return { train, val };
+  }
+  train(opts = {}) {
+    const { train, val } = this.split();
+    if (train.length === 0)
+      return { loss: NaN, batches: 0, valAccuracy: null, reason: "no training data" };
+    const rnd = mulberry32(opts.seed ?? (this.t + 1) * 7919);
+    const order = train.map((_, i) => i);
+    for (let i = order.length - 1;i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    const B = Math.max(1, this.cfg.batch | 0);
+    let total = 0;
+    let batches = 0;
+    for (let start = 0;start < order.length; start += B) {
+      const idx = order.slice(start, start + B);
+      total += this.#step(idx.map((i) => train[i]));
+      batches++;
+    }
+    this.stats.lastLoss = batches ? total / batches : NaN;
+    this.stats.lastValAcc = val.length ? this.accuracy(val) : null;
+    return { loss: this.stats.lastLoss, batches, valAccuracy: this.stats.lastValAcc, trainSize: train.length, valSize: val.length };
+  }
+  #step(batch) {
+    const gW = this.W.map((w) => zeros(w.length));
+    const gB = this.b.map((b) => zeros(b.length));
+    let loss = 0;
+    for (const sample of batch) {
+      const { logits, acts } = this.forward(sample.x);
+      const p = softmax(Array.from(logits));
+      loss += -Math.log(Math.max(0.000000000001, p[sample.a]));
+      let delta = new Float64Array(ACTION_COUNT);
+      for (let i = 0;i < ACTION_COUNT; i++)
+        delta[i] = p[i] - (i === sample.a ? 1 : 0);
+      for (let l = this.W.length - 1;l >= 0; l--) {
+        const inp = LAYERS[l];
+        const out = LAYERS[l + 1];
+        const a = acts[l];
+        const W = this.W[l];
+        const gw = gW[l];
+        const gb = gB[l];
+        const next = new Float64Array(inp);
+        for (let o = 0;o < out; o++) {
+          const d = delta[o];
+          if (d === 0)
+            continue;
+          gb[o] += d;
+          const base = o * inp;
+          for (let i = 0;i < inp; i++) {
+            gw[base + i] += d * a[i];
+            next[i] += d * W[base + i];
+          }
+        }
+        if (l > 0) {
+          const prev = acts[l];
+          for (let i = 0;i < inp; i++)
+            if (prev[i] <= 0)
+              next[i] = 0;
+        }
+        delta = next;
+      }
+    }
+    const n = batch.length;
+    this.t++;
+    const { lr, beta1, beta2, eps } = this.cfg;
+    const bc1 = 1 - Math.pow(beta1, this.t);
+    const bc2 = 1 - Math.pow(beta2, this.t);
+    for (let l = 0;l < this.W.length; l++) {
+      this.#adam(this.W[l], gW[l], this.mW[l], this.vW[l], n, lr, beta1, beta2, eps, bc1, bc2);
+      this.#adam(this.b[l], gB[l], this.mB[l], this.vB[l], n, lr, beta1, beta2, eps, bc1, bc2);
+    }
+    this.stats.steps++;
+    return loss / n;
+  }
+  #adam(param, grad, m, v, n, lr, b1, b2, eps, bc1, bc2) {
+    for (let i = 0;i < param.length; i++) {
+      const g = grad[i] / n;
+      m[i] = b1 * m[i] + (1 - b1) * g;
+      v[i] = b2 * v[i] + (1 - b2) * g * g;
+      param[i] -= lr * (m[i] / bc1) / (Math.sqrt(v[i] / bc2) + eps);
+    }
+  }
+  accuracy(samples) {
+    if (!samples.length)
+      return null;
+    let hit = 0;
+    for (const s of samples) {
+      const { logits } = this.forward(s.x);
+      let best = 0;
+      for (let i = 1;i < logits.length; i++)
+        if (logits[i] > logits[best])
+          best = i;
+      if (best === s.a)
+        hit++;
+    }
+    return hit / samples.length;
+  }
+  perActionRecall(samples) {
+    const hit = new Array(ACTION_COUNT).fill(0);
+    const seen = new Array(ACTION_COUNT).fill(0);
+    for (const s of samples) {
+      seen[s.a]++;
+      const { logits } = this.forward(s.x);
+      let best = 0;
+      for (let i = 1;i < logits.length; i++)
+        if (logits[i] > logits[best])
+          best = i;
+      if (best === s.a)
+        hit[s.a]++;
+    }
+    return seen.map((c, i) => c ? hit[i] / c : null);
+  }
+  weightNorm() {
+    let s = 0;
+    for (const w of this.W)
+      for (const v of w)
+        s += v * v;
+    return Math.sqrt(s);
+  }
+  parameterCount() {
+    let n = 0;
+    for (let l = 0;l < this.W.length; l++)
+      n += this.W[l].length + this.b[l].length;
+    return n;
+  }
+  diagnostics() {
+    const { train, val } = this.split();
+    return {
+      approachId: "bc-mlp",
+      layers: LAYERS.slice(),
+      parameters: this.parameterCount(),
+      weightNorm: this.weightNorm(),
+      probs: this.lastProbs || null,
+      teacherId: this.teacherId,
+      trainSize: train.length,
+      valSize: val.length,
+      ...this.stats
+    };
+  }
+  exportCheckpoint(kind = "portable") {
+    return {
+      approachId: "bc-mlp",
+      architectureVersion: ARCHITECTURE_VERSION2,
+      algorithmVersion: ALGORITHM_VERSION2,
+      layers: LAYERS.slice(),
+      cfg: { ...this.cfg },
+      W: this.W.map((w) => Array.from(w)),
+      b: this.b.map((x) => Array.from(x)),
+      opt: {
+        t: this.t,
+        mW: this.mW.map((x) => Array.from(x)),
+        vW: this.vW.map((x) => Array.from(x)),
+        mB: this.mB.map((x) => Array.from(x)),
+        vB: this.vB.map((x) => Array.from(x))
+      },
+      teacherId: this.teacherId,
+      stats: { ...this.stats },
+      dataset: kind === "local" ? this.dataset.map((s) => ({ x: Array.from(s.x), a: s.a, episode: s.episode })) : undefined
+    };
+  }
+  importCheckpoint(cp) {
+    if (!cp || cp.approachId !== "bc-mlp")
+      throw new Error("not a bc-mlp checkpoint");
+    if (cp.architectureVersion !== ARCHITECTURE_VERSION2) {
+      throw new Error(`architecture v${cp.architectureVersion} != v${ARCHITECTURE_VERSION2}`);
+    }
+    if (!Array.isArray(cp.layers) || cp.layers.join(",") !== LAYERS.join(",")) {
+      throw new Error(`layer shape ${cp.layers} != ${LAYERS}`);
+    }
+    for (const w of cp.W)
+      for (const v of w)
+        if (!Number.isFinite(v))
+          throw new Error("non-finite weight");
+    this.cfg = { ...DEFAULTS2, ...cp.cfg };
+    this.W = cp.W.map((w) => Float64Array.from(w));
+    this.b = cp.b.map((x) => Float64Array.from(x));
+    if (cp.opt) {
+      this.t = cp.opt.t | 0;
+      this.mW = cp.opt.mW.map((x) => Float64Array.from(x));
+      this.vW = cp.opt.vW.map((x) => Float64Array.from(x));
+      this.mB = cp.opt.mB.map((x) => Float64Array.from(x));
+      this.vB = cp.opt.vB.map((x) => Float64Array.from(x));
+    }
+    this.teacherId = cp.teacherId || null;
+    if (cp.stats)
+      this.stats = { ...this.stats, ...cp.stats };
+    if (Array.isArray(cp.dataset)) {
+      this.dataset = cp.dataset.map((s) => ({ x: Float64Array.from(s.x), a: s.a | 0, episode: s.episode | 0 }));
+    }
+  }
+  dispose() {
+    this.dataset = [];
+  }
+}
+
+// approach-runtime.js
+var REWARD = {
+  perDistance: 0.01,
+  survive: 0.01,
+  crash: -1,
+  cap: 1
+};
+function stepReward({ gained, crashed }) {
+  if (crashed)
+    return REWARD.crash;
+  const r = REWARD.survive + Math.max(0, gained) * REWARD.perDistance;
+  return Math.min(REWARD.cap, r);
+}
+
+class ApproachRuntime {
+  constructor(opts = {}) {
+    this.store = opts.store || null;
+    this.log = opts.log || (() => {});
+    this.onDiag = opts.onDiag || null;
+    this.approachId = "evolution";
+    this.policy = null;
+    this.mode = "train";
+    this.episodeIndex = 0;
+    this.lastVector = null;
+    this.lastIndex = null;
+    this.pendingReward = 0;
+    this.stats = { decisions: 0, episodes: 0, trained: 0 };
+  }
+  get active() {
+    return this.policy !== null && this.approachId !== "evolution";
+  }
+  select(id) {
+    if (id === this.approachId && (id === "evolution" || this.policy))
+      return this.approachId;
+    this.#teardown();
+    this.approachId = id;
+    if (id === "evolution" || !isReady(id)) {
+      this.policy = null;
+      return this.approachId;
+    }
+    this.policy = this.#construct(id);
+    this.#restore();
+    return this.approachId;
+  }
+  #construct(id) {
+    if (id === "knn")
+      return new KnnPolicy;
+    if (id === "bc-mlp")
+      return new BcMlpPolicy({ seed: 1337 });
+    return null;
+  }
+  #teardown() {
+    if (this.policy) {
+      try {
+        this.policy.resetEpisode && this.policy.resetEpisode();
+      } catch {}
+      try {
+        this.policy.dispose && this.policy.dispose();
+      } catch {}
+    }
+    this.policy = null;
+    this.lastVector = null;
+    this.lastIndex = null;
+    this.pendingReward = 0;
+  }
+  #restore() {
+    if (!this.store || !this.policy)
+      return;
+    const env = this.store.loadChampion(this.approachId);
+    if (!env)
+      return;
+    const v = validateEnvelope(env, this.approachId);
+    if (!v.valid) {
+      this.log(`checkpoint rejected: ${v.reason}`, "system");
+      return;
+    }
+    try {
+      this.policy.importCheckpoint(env.payload);
+      this.log(`${this.approachId}: resumed from checkpoint`, "system");
+    } catch (e) {
+      this.log(`${this.approachId}: checkpoint refused (${e.message}); starting fresh`, "system");
+      this.policy = this.#construct(this.approachId);
+    }
+  }
+  save() {
+    if (!this.store || !this.policy)
+      return { ok: false, reason: "nothing to save" };
+    try {
+      const payload = this.policy.exportCheckpoint("local");
+      return this.store.saveChampion(this.approachId, envelope({ approachId: this.approachId, payload }));
+    } catch (e) {
+      return { ok: false, reason: String(e && e.message) };
+    }
+  }
+  decide(obs) {
+    if (!this.active)
+      return null;
+    const r = this.policy.predict(obs, this.mode);
+    this.stats.decisions++;
+    this.lastVector = r.vector;
+    this.lastIndex = r.index;
+    return { action: r.action, index: r.index, approach: this.approachId, diag: r };
+  }
+  observe({ gained, crashed }) {
+    if (!this.active || this.lastVector === null)
+      return;
+    const reward = stepReward({ gained, crashed });
+    if (this.policy.observe) {
+      this.policy.observe({ vector: this.lastVector, index: this.lastIndex, reward });
+    }
+    this.pendingReward += reward;
+  }
+  endEpisode() {
+    if (!this.active)
+      return null;
+    this.episodeIndex++;
+    this.stats.episodes++;
+    let result = null;
+    if (this.approachId === "knn") {
+      const inserted = this.policy.endEpisode();
+      result = { inserted, cases: this.policy.cases.length };
+    } else if (this.approachId === "bc-mlp") {
+      const r = this.policy.train({ seed: this.episodeIndex });
+      if (r.batches)
+        this.stats.trained++;
+      result = r;
+    }
+    this.lastVector = null;
+    this.lastIndex = null;
+    this.pendingReward = 0;
+    if (this.onDiag)
+      this.onDiag(this.diagnostics());
+    return result;
+  }
+  teach(vector, actionIndex) {
+    if (this.approachId !== "bc-mlp" || !this.policy)
+      return;
+    this.policy.addDemonstration(vector, actionIndex, this.episodeIndex);
+  }
+  diagnostics() {
+    if (!this.policy)
+      return { approachId: this.approachId, active: false };
+    return { approachId: this.approachId, active: true, mode: this.mode, ...this.policy.diagnostics() };
+  }
+  dispose() {
+    this.#teardown();
+  }
+}
+function actionIndexOf(name) {
+  const i = ACTIONS.indexOf(name);
+  return i < 0 ? 0 : i;
+}
 
 // mlp.js
 var tfg = () => typeof window !== "undefined" ? window.tf : undefined;
@@ -5021,6 +5725,10 @@ document.addEventListener("visibilitychange", () => {
     acquireWakeLock();
 });
 var current = null;
+var approachRuntime = new ApproachRuntime({
+  store: new CheckpointStore,
+  log: (m, k, d) => log(m, k || "system", d)
+});
 var jumpLatched = false;
 var jumpStartX = null;
 var jumpStartY = null;
@@ -5632,6 +6340,14 @@ function frame() {
       if (t.lastWide && cause !== "bird")
         cause = "wide_" + cause;
       recordEpisode(cand, dist, pop, bandDist, { ...t, cause });
+      if (approachRuntime.active) {
+        approachRuntime.observe({ gained: 0, crashed: true });
+        const r = approachRuntime.endEpisode();
+        if (r) {
+          log(`${approachRuntime.approachId}: ` + (r.cases !== undefined ? `${r.cases} cases (+${r.inserted})` : `loss ${Number.isFinite(r.loss) ? r.loss.toFixed(4) : "n/a"}` + (r.valAccuracy === null || r.valAccuracy === undefined ? "" : ` · val ${(r.valAccuracy * 100).toFixed(1)}%`)), "episode");
+        }
+        approachRuntime.save();
+      }
       tel = newTel();
       bandDist = BANDS.map(() => 0);
       lastDist = 0;
@@ -5736,7 +6452,16 @@ function frame() {
   const gained = Math.max(0, here - lastDist);
   bandDist[bandOf(s.speed)] += gained;
   lastDist = here;
-  const d = decide(s, cand.g);
+  approachRuntime.observe({ gained, crashed: false });
+  const evoDecision = decide(s, cand.g);
+  let d = evoDecision;
+  if (approachRuntime.active) {
+    const vec = toVector(s, featurize2);
+    approachRuntime.teach(vec, actionIndexOf(evoDecision.action));
+    const alt = approachRuntime.decide(s);
+    if (alt)
+      d = { ...evoDecision, action: alt.action, approach: alt.approach };
+  }
   if (!s.airborne && d.action !== "duck") {
     const rr = R();
     if (rr && rr.tRex && rr.tRex.ducking) {
@@ -6398,6 +7123,7 @@ var approachPanel = mount({
   $,
   onChange(id) {
     const a = getApproach(id);
+    approachRuntime.select(id);
     log(`approach: ${a ? a.name : id}`, "system");
   },
   onResetBranch(id) {
@@ -6406,9 +7132,12 @@ var approachPanel = mount({
       return;
     }
     checkpointStore.resetApproach(id);
+    approachRuntime.select("evolution");
+    approachRuntime.select(id);
     log(`reset local branch: ${id}`, "system");
   }
 });
+approachRuntime.select(approachPanel.selected);
 setTimeout(() => {
   const r = R();
   $("status").textContent = r ? "ready" : "no runner";

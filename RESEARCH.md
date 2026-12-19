@@ -33,6 +33,24 @@ explicit readiness gate rather than a confidence threshold.
 
 ---
 
+## 0. Results and controls at a glance
+
+Every claim below ships with the check that could have falsified it.
+
+| Result | Control |
+|---|---|
+| Unchanged policy: **6,930 → 48,436** (7×) | 32 fixed seeds; training seeds **proven disjoint by test** |
+| `ttc` **2.8×** more predictive than raw gap | One observation contract across all five learners |
+| Survivors took off **104 px** further out | Guided mutation fires only where evidence exists; 4/6 situations have zero failures and stay random |
+| BC net: **98.9%** on a self-defeating action | Readiness gate, not a confidence threshold — 98.9% *is* high confidence |
+| `fitness = 0.7·median + 0.3·p10` | Incumbent re-measured every 3rd attempt, breaking the lucky-champion ratchet |
+
+**433 tests, 0 failing — 18 labelled `CONTROL`, 62 `REGRESSION`.** The
+controls exist to assert the other tests still bite; a suite that cannot
+fail is decorative.
+
+---
+
 ## 1. Positioning
 
 Dino-playing agents are not novel. Browser ML is not novel. The

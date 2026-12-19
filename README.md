@@ -30,6 +30,20 @@ all running client-side in a single self-contained HTML file.
 
 ---
 
+## 📊 Results — and the controls that make them believable
+
+| Measured | Control that backs it |
+|---|---|
+| **7× spread** — an *unchanged* genome re-run 12× scored **6,930 → 48,436** | Fixed 32-seed benchmark; training seeds **proven disjoint by test**, so the score is not memorisation |
+| **2.8×** — `ttc = gap/speed` outpredicts the raw gap it derives from | Same observation contract across all five learners, so the gain is the feature, not the model |
+| **104 px** — survivors took off further out than failures | Guided mutation fires **only where evidence exists**; 4 of 6 situations have zero failures and correctly stay random |
+| **98.9%** — a fresh BC net put that mass on an action aborting its own jump | Readiness gate: the teacher keeps control until the student reproduces it — confidence is the wrong gate, as 98.9% proves |
+| Promotion = `0.7·median + 0.3·p10` | Incumbent **re-measured every 3rd attempt**, so one lucky run cannot become a permanent bar |
+
+**433 tests, 0 failing — including 18 `CONTROL` and 62 `REGRESSION` cases.**
+A suite that cannot fail proves nothing, so the controls assert that the
+checks themselves still bite.
+
 ## Why it exists
 
 Comparing RL methods usually costs a CUDA box, a conda environment and an

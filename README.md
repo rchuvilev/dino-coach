@@ -1,10 +1,43 @@
-# dino-coach
+<div align="center">
 
-A self-improving agent that plays the real Chrome Dino game in your browser:
-perception heads → priority rules → decisions tuned by evolution and two
-online learners.
+# 🦖 dino-coach
 
-**▶ Live: https://rchuvilev.github.io/dino-coach/**
+**Five reinforcement-learning paradigms. One browser tab. Zero installs.**
+
+A self-improving agent that plays the *real* Chrome Dino game — perception
+heads → priority rules → decisions tuned by evolution and online learners,
+all running client-side in a single self-contained HTML file.
+
+[![Live demo](https://img.shields.io/badge/▶_Live_demo-rchuvilev.github.io/dino--coach-2ea44f?style=for-the-badge)](https://rchuvilev.github.io/dino-coach/)
+
+[![Repository](https://img.shields.io/badge/Source-GitHub-181717?style=flat-square&logo=github)](https://github.com/rchuvilev/dino-coach)
+[![Research](https://img.shields.io/badge/Paper-arXiv_(pending)-b31b1b?style=flat-square&logo=arxiv)](#research)
+[![Tests](https://img.shields.io/badge/tests-433_passing-2ea44f?style=flat-square)](#build)
+[![No deps](https://img.shields.io/badge/runtime_deps-0-blue?style=flat-square)]()
+
+`KNN` · `Behaviour Cloning` · `DQN` · `PPO` · `Genetic Algorithm`
+
+</div>
+
+---
+
+> **🔗 Links**
+> | | |
+> |---|---|
+> | **Live app** | https://rchuvilev.github.io/dino-coach/ |
+> | **Repository** | https://github.com/rchuvilev/dino-coach |
+> | **Research paper** | *arXiv preprint — in preparation* |
+
+---
+
+## Why it exists
+
+Comparing RL methods usually costs a CUDA box, a conda environment and an
+afternoon. Here it costs a click. Five learners share **one** observation
+contract, **one** action mask and **one** promotion rule, so the numbers
+they produce are actually comparable — which is the hard part, and the
+reason the evaluation protocol gets as much attention below as the
+algorithms do.
 
 The page is a single self-contained HTML file. No server, no build step to
 view it, no network calls at runtime.
@@ -40,6 +73,26 @@ collision point when a run ends.
 Overlay geometry is measured against real sprite pixels, not assumed — one game
 unit is one CSS pixel, sprites render 2px below their reported `yPos`, and the
 visual ground is at y=131 while the collision-space `groundYPos` reports 93.
+
+## Research
+
+This artifact is the testbed for an empirical-methodology paper on
+**evaluation protocol in stochastic game environments**. The headline
+measurement that motivates it: one *unchanged* genome, re-run 12 times,
+scored between **6,930 and 48,436** — a 7× spread at zero parameter
+change. Any promotion rule built on a best-of or a mean promotes noise.
+
+What the testbed does about it:
+
+| Protocol decision | Why |
+|---|---|
+| Median **and** p10 lower tail | "typically good" *and* "does not catastrophically fail" |
+| 32 fixed evaluation seeds | every candidate faces the same worlds |
+| Training seeds **disjoint**, proven by test | otherwise the benchmark is a memorisation test |
+| Incumbent re-measured every 3rd attempt | one lucky run must not become a permanent bar |
+
+Open research questions, the ablation plan and the honest gap list are in
+[`RESEARCH.md`](RESEARCH.md). *arXiv preprint in preparation.*
 
 ## Build
 

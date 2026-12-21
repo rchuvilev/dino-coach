@@ -108,6 +108,44 @@ PPO that differ only in aggregation rule are not comparable, and the
 aggregation rule is almost never reported. We recommend reporting it as
 a first-class hyperparameter.
 
+### RQ1 — ANSWERED (measured 2026-12-20)
+
+`experiments/rq1_seed_sweep.ts` imports the shipped `fitness()` rather
+than reimplementing it, so the experiment validates the rule that
+actually promotes champions. Log-normal score bodies with an
+early-death mass reproduce both the long right tail and the
+catastrophic runs; policy pairs have known true ordering by
+construction; 4,000 trials per cell; deterministic RNG.
+
+**Decision accuracy, n = 128 evaluation seeds:**
+
+| pair | best-of-n | mean | median | 0.7·med + 0.3·p10 |
+|---|---|---|---|---|
+| 2.0× gap | 92.2% | 100.0% | 100.0% | 100.0% |
+| 1.25× gap | **67.4%** | 95.0% | 94.1% | 93.5% |
+| 1.05× gap | 53.8% | 64.5% | 64.3% | 63.9% |
+| **equal median, worse tail** | **54.1%** | 88.5% | 91.2% | **97.7%** |
+
+Three findings:
+
+1. **`best-of-n` does not converge.** At a 1.25× true gap it reaches
+   67.4% where the mean reaches 95.0%, and on the tail case it stays at
+   54.1% — chance — regardless of budget. It is an estimator of luck,
+   and the estimator gets *worse* relative to alternatives as n grows.
+2. **The p10 term is load-bearing exactly where intended.** On equal
+   medians with a worse tail it beats a bare median by 6.5 points and
+   best-of-n by 43.6. This is the first direct evidence that the
+   composite rule is not merely a conservative choice.
+3. **The benchmark has a resolution limit.** Below a 1.05× gap no rule
+   exceeds ~64% at any seed count tested. Reporting that limit is more
+   useful than reporting a champion.
+
+**32 seeds is defensible but not generous:** at a 1.25× gap it buys
+78.3% decision accuracy. Practitioners wanting >90% on that gap need
+~64–128.
+
+Raw output: `experiments/results/rq1.txt`.
+
 ### RQ1 (runnable today)
 
 Sweep seed count *n* ∈ {1,2,4,8,16,32,64}; report promotion-decision

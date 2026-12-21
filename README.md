@@ -30,6 +30,16 @@ all running client-side in a single self-contained HTML file.
 
 ---
 
+<div align="center">
+
+<img src="docs/media/screenshot.jpg" alt="dino-coach: the agent running, with perception boxes, the firing rule highlighted, and the evolution panel" width="100%">
+
+<sub>Live run — perception boxes, the rule that fired, and 2,849 episodes of champion/challenger search</sub>
+
+</div>
+
+---
+
 ## 📊 Results — and the controls that make them believable
 
 | Measured | Control that backs it |
@@ -105,8 +115,30 @@ What the testbed does about it:
 | Training seeds **disjoint**, proven by test | otherwise the benchmark is a memorisation test |
 | Incumbent re-measured every 3rd attempt | one lucky run must not become a permanent bar |
 
-Open research questions, the ablation plan and the honest gap list are in
-[`RESEARCH.md`](RESEARCH.md). *arXiv preprint in preparation.*
+### RQ1 — measured, not assumed
+
+`experiments/rq1_seed_sweep.ts` imports the **shipped** `fitness()` and asks
+how often each aggregation rule picks the genuinely better policy. 4,000
+trials per cell, known ground truth by construction:
+
+| decision accuracy at n=128 | best-of-n | mean | median | **0.7·med+0.3·p10** |
+|---|---|---|---|---|
+| 1.25× true gap | 67.4% | 95.0% | 94.1% | 93.5% |
+| **equal median, worse tail** | **54.1%** | 88.5% | 91.2% | **97.7%** |
+
+Two results worth the run:
+
+- **`best-of-n` never converges.** More seeds do not help — it is an
+  estimator of luck, and at an equal median it stays at chance no matter
+  the budget.
+- **The p10 term earns its weight exactly where designed.** On the
+  tail case it beats a bare median by 6.5 points and best-of-n by 43.6.
+
+Below a 1.05× gap *no* rule separates the pair at any seed count tested —
+that is the benchmark's resolution limit, and it is better to know it.
+
+Full output: [`experiments/results/rq1.txt`](experiments/results/rq1.txt) ·
+method and open questions: [`RESEARCH.md`](RESEARCH.md)
 
 ## Build
 

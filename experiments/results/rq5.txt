@@ -1,0 +1,38 @@
+# RQ5 — competence drift, from pooled real play
+# episodes: 2,874  best ever: 280,334
+# pool snapshot: 2026-12-21T13:45
+
+## clear rate by speed band (open terrain)
+speed	narrow	wide	combined	attempts
+slow	99.992%	99.983%	99.989%	73,909
+mid	99.897%	99.621%	99.781%	63,494
+fast	99.493%	98.669%	99.181%	47,011
+
+## failure rate, the same data read the other way
+speed	failures per 10,000 attempts
+slow	1.1
+mid	21.9
+fast	81.9
+
+drift: 75.7x more failures at fast than at slow
+
+## takeoff gap on SUCCESSFUL jumps (game units)
+situation	n	median	p10	p90
+narrow/slow	60	94	84	105
+wide/slow	60	97	58	108
+narrow/mid	60	121	53	135
+wide/mid	60	117	53	134
+narrow/fast	60	164	141	177
+wide/fast	60	161	65	173
+
+## the signal guided mutation consumes
+situation	median okGap	median failGap	delta
+narrow/slow	94	13	81 px
+wide/slow	97	2	96 px
+narrow/mid	121	10	112 px
+wide/mid	117	4	113 px
+narrow/fast	164	15	149 px
+wide/fast	161	11	150 px
+
+## sample sizes
+resolved jumps: 184,441 (183,909 cleared, 532 failed)

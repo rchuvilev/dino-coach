@@ -274,6 +274,63 @@ Chrome Dino accelerates monotonically, so a policy optimal at speed 6 is
 wrong at speed 13. Most benchmarks hold difficulty fixed and inject
 non-stationarity artificially; here it is native and continuous.
 
+### RQ5 — ANSWERED on real pooled play (measured 2026-12-21)
+
+The shipped app publishes its learned state to a shared pool. That blob
+carries a speed-stratified knowledge table accumulated over **2,874 real
+episodes** of the actual Chrome Dino — not a simulation.
+
+**184,441 resolved jumps** (183,909 cleared, 532 failed):
+
+| speed band | clear rate | failures per 10,000 | attempts |
+|---|---|---|---|
+| slow | 99.989% | **1.1** | 73,909 |
+| mid | 99.781% | **21.9** | 63,494 |
+| fast | 99.181% | **81.9** | 47,011 |
+
+**Competence drift is 75.7× — failures per attempt rise by nearly two
+orders of magnitude** from the slowest to the fastest band, for a policy
+that is otherwise unchanged. This is the clearest possible statement
+that an accuracy figure averaged over a non-stationary episode is
+meaningless: the same agent is 99.99% reliable early and 99.18% late,
+and only the second number predicts how a run ends.
+
+Takeoff distance scales with speed exactly as the physics requires:
+
+| situation | median takeoff gap | p10 | p90 |
+|---|---|---|---|
+| narrow/slow | 94 | 84 | 105 |
+| narrow/mid | 121 | 53 | 135 |
+| narrow/fast | 164 | 141 | 177 |
+
+And the guided-mutation signal (Finding 3) is confirmed on real data in
+all six situations:
+
+| situation | median ok | median fail | delta |
+|---|---|---|---|
+| narrow/slow | 94 | 13 | **81 px** |
+| wide/slow | 97 | 2 | **96 px** |
+| narrow/mid | 121 | 10 | **112 px** |
+| wide/mid | 117 | 4 | **113 px** |
+| narrow/fast | 164 | 15 | **149 px** |
+| wide/fast | 161 | 11 | **150 px** |
+
+Survivors take off 81–150 px further out than failures, consistently and
+with the gap widening with speed. A mutation operator that chose this
+sign by coin flip was discarding a signal of that magnitude.
+
+**A negative result worth recording.** The first attempt measured drift
+inside a headless simulator written for the purpose. Its learners never
+survived past the slowest bucket, so there was no drift to measure. The
+simulator is retained (`experiments/sim.ts`, 11 tests) because building
+it surfaced a real defect — obstacle spacing shorter than the 42-frame
+airtime makes sequences physically unclearable, caught by an oracle
+control that capped at 294 frames — but the reported RQ5 numbers come
+from real play, which is strictly better evidence.
+
+Raw output: `experiments/results/rq5.txt`, input blob
+`experiments/results/pool.json`.
+
 ### RQ5 — the most publishable question
 
 Measure **competence drift**: per-speed-bucket success rate over

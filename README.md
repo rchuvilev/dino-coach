@@ -137,8 +137,31 @@ Two results worth the run:
 Below a 1.05× gap *no* rule separates the pair at any seed count tested —
 that is the benchmark's resolution limit, and it is better to know it.
 
-Full output: [`experiments/results/rq1.txt`](experiments/results/rq1.txt) ·
-method and open questions: [`RESEARCH.md`](RESEARCH.md)
+### RQ5 — competence drift, from 2,874 real episodes
+
+The shared pool carries a speed-stratified knowledge table from real
+play. **184,441 resolved jumps** (183,909 cleared, 532 failed):
+
+| speed band | clear rate | failures / 10,000 |
+|---|---|---|
+| slow | 99.989% | **1.1** |
+| mid | 99.781% | **21.9** |
+| fast | 99.181% | **81.9** |
+
+**Failures rise 75.7× from the slowest band to the fastest**, for an
+otherwise unchanged policy. An accuracy figure averaged over an episode
+that accelerates is not a property of the agent — the same agent is
+99.99% reliable early and 99.18% late, and only the second number
+predicts how a run ends.
+
+The guided-mutation signal is confirmed on all six situations: survivors
+take off **81–150 px further out** than failures, and the gap widens
+with speed. Choosing that sign by coin flip discarded a signal of that
+size.
+
+Full output: [`rq1.txt`](experiments/results/rq1.txt) ·
+[`rq5.txt`](experiments/results/rq5.txt) ·
+method: [`RESEARCH.md`](RESEARCH.md)
 
 ## Build
 

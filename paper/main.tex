@@ -1,0 +1,366 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+
+\title{\textbf{Promotion Rules Are Part of the Algorithm:}\\
+Evaluation Protocol and Competence Drift\\
+in a Zero-Install Reinforcement Learning Testbed}
+
+\author{Roman Chuvilev\\
+\small Independent Researcher\\
+\small \texttt{rchuvilev@gmail.com}}
+
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We present a browser-native testbed in which five reinforcement-learning
+paradigms share one observation contract, one action mask and one
+promotion rule, running entirely client-side with no installation. Using
+it we report two measurements that transfer beyond the environment.
+First, we show that the \emph{aggregation rule} used to promote a
+candidate policy is not a reporting detail but a component of the search
+algorithm: across 4{,}000 trials per configuration with ground truth
+known by construction, a best-of-$n$ rule reaches only 67.4\% decision
+accuracy at a 1.25$\times$ true performance gap where a mean reaches
+95.0\%, and on policies with equal medians but differing lower tails it
+remains at 54.1\%---chance---regardless of evaluation budget. A composite
+rule of $0.7\cdot\text{median} + 0.3\cdot p_{10}$ reaches 97.7\% on that
+case. Second, using 2{,}874 episodes of real play and 184{,}441 resolved
+decisions, we measure \emph{competence drift} under the environment's
+intrinsic acceleration: failures per 10{,}000 attempts rise from 1.1 to
+81.9---a factor of 75.7---for an otherwise unchanged policy, which makes
+any episode-averaged accuracy figure uninformative about how a run ends.
+We also report a negative result: a purpose-built headless simulator
+failed to reproduce the drift because its learners never reached the
+affected regime, and we describe the control that detected this before
+any conclusion was drawn from it.
+\end{abstract}
+
+\section{Introduction}
+
+Comparing reinforcement-learning methods is expensive in a way that is
+largely incidental to the science. A reader who wishes to check a claim
+typically needs a GPU, a package environment and an afternoon. That cost
+suppresses replication, and the methodological literature has repeatedly
+found that the resulting published comparisons are fragile
+\cite{henderson2018,agarwal2021}.
+
+This paper takes the opposite constraint as a design goal. The testbed
+described here runs in a web browser with no installation: the reader
+opens a URL and watches five learners---$k$-nearest neighbours,
+behaviour cloning, DQN \cite{mnih2015}, PPO \cite{schulman2017}, and a
+genetic algorithm over an interpretable rule genome---play the Chrome
+``Dino'' endless runner, sharing one observation contract, one action
+mask and one promotion rule.
+
+We make no claim to a new algorithm. The contribution is empirical and
+methodological, in the lineage of Henderson et al.~\cite{henderson2018}
+and Agarwal et al.~\cite{agarwal2021}: a cheaply reproducible setting
+that makes two specific failure modes measurable.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+  \item We quantify how the choice of score-aggregation rule changes
+    promotion decisions, and show that best-of-$n$ does not converge to
+    the correct decision at any evaluation budget we tested
+    (Section~\ref{sec:rq1}).
+  \item We measure competence drift under intrinsic non-stationarity on
+    real play, finding a 75.7$\times$ increase in failure rate across
+    speed bands for an unchanged policy (Section~\ref{sec:rq5}).
+  \item We report a negative result and the control that caught it,
+    rather than silently discarding the failed approach
+    (Section~\ref{sec:negative}).
+\end{enumerate}
+
+\section{Testbed}
+
+\subsection{Environment}
+
+The Chrome Dino runner is unmodified third-party code, patched only to
+make its clock steppable. Two properties make it useful here. It is
+\emph{stochastic}: obstacle type and spacing are sampled, so repeated
+runs of one policy differ. And it is \emph{intrinsically
+non-stationary}: speed rises monotonically from 6 to a cap of 13 units
+per frame via a constant acceleration of 0.001 per frame, so a policy
+tuned for early play is mistuned for late play. Most benchmarks hold
+difficulty fixed and introduce non-stationarity artificially; here it is
+native.
+
+\subsection{Shared contract}
+
+All five learners observe the same quantities: gap to the next obstacle,
+its width and height class, current speed, and whether the agent is
+airborne. Speed and distance are supplied coupled, as
+$\mathrm{ttc} = \mathrm{gap}/\mathrm{speed}$, rather than as independent
+inputs.
+
+\subsection{Promotion rule}
+
+A candidate is promoted only when it beats the incumbent on a fixed set
+of 32 evaluation seeds under
+\begin{equation}
+  \mathrm{fitness}(S) = 0.7 \cdot \mathrm{median}(S)
+                      + 0.3 \cdot p_{10}(S),
+  \label{eq:fitness}
+\end{equation}
+where $S$ is the multiset of episode scores. Training seeds are disjoint
+from evaluation seeds, and the disjointness is asserted by a test rather
+than assumed. The incumbent is re-measured every third attempt.
+
+\section{Aggregation Rules Change Decisions}
+\label{sec:rq1}
+
+\subsection{Motivation}
+
+Episode scores in this environment have a long right tail and an
+early-death mass. Under such a distribution the statistic
+$\max(S)$ is an increasing function of $|S|$ for reasons unrelated to
+policy quality, so a search loop that promotes on best-of-$n$ has a
+built-in drift toward whichever candidate was evaluated most often.
+
+\subsection{Method}
+
+We construct policy pairs whose true ordering is known by construction,
+sample scores from a log-normal body with an early-death mass, draw $n$
+seeds, and apply each candidate aggregation rule. The rule under test is
+\emph{imported from the shipped implementation} rather than
+reimplemented, so the experiment validates the function that actually
+promotes champions. We use 4{,}000 trials per cell with a deterministic
+generator.
+
+\subsection{Results}
+
+\begin{table}[h]
+\centering
+\caption{Promotion-decision accuracy at $n=128$ evaluation seeds.
+4{,}000 trials per cell; ground truth known by construction.}
+\label{tab:rq1}
+\begin{tabular}{lrrrr}
+\toprule
+Policy pair & best-of-$n$ & mean & median & Eq.~\eqref{eq:fitness} \\
+\midrule
+2.00$\times$ gap               & 92.2\% & 100.0\% & 100.0\% & 100.0\% \\
+1.25$\times$ gap               & \textbf{67.4\%} & 95.0\% & 94.1\% & 93.5\% \\
+1.05$\times$ gap               & 53.8\% & 64.5\% & 64.3\% & 63.9\% \\
+Equal median, worse tail       & \textbf{54.1\%} & 88.5\% & 91.2\% & \textbf{97.7\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three findings follow from Table~\ref{tab:rq1}.
+
+\paragraph{Best-of-$n$ does not converge.} At a 1.25$\times$ true gap it
+reaches 67.4\% where the mean reaches 95.0\%. On the equal-median pair
+it sits at 54.1\%---chance---and additional seeds do not improve it. It
+is an estimator of the upper tail, which is uninformative about the
+quantity being compared.
+
+\paragraph{The lower-tail term is load-bearing.} On the pair that
+differs only in its lower tail, Eq.~\eqref{eq:fitness} reaches 97.7\%
+against 91.2\% for a bare median and 54.1\% for best-of-$n$. This is
+direct evidence that the composite is not merely a conservative choice.
+
+\paragraph{Benchmarks have a resolution limit.} Below a 1.05$\times$
+gap, no rule exceeds roughly 64\% at any seed count tested. Promotions
+inside that band are noise, and reporting the limit is more useful than
+reporting a champion.
+
+At the 32 seeds used in the shipped configuration, decision accuracy at
+a 1.25$\times$ gap is 78.3\%. Practitioners requiring $>$90\% on that
+gap need roughly 64--128 seeds.
+
+\section{Competence Drift Under Intrinsic Non-Stationarity}
+\label{sec:rq5}
+
+\subsection{Method}
+
+The deployed application publishes learned state to a shared store. That
+state includes a knowledge table stratified by situation---obstacle
+width class $\times$ speed band $\times$ terrain---accumulated over
+2{,}874 episodes of real play. We analyse 184{,}441 resolved decisions
+(183{,}909 cleared, 532 failed).
+
+\subsection{Results}
+
+\begin{table}[h]
+\centering
+\caption{Competence by speed band, 184{,}441 resolved decisions over
+2{,}874 real episodes.}
+\label{tab:rq5}
+\begin{tabular}{lrrr}
+\toprule
+Speed band & Clear rate & Failures per 10{,}000 & Attempts \\
+\midrule
+Slow & 99.989\% & \textbf{1.1}  & 73{,}909 \\
+Mid  & 99.781\% & \textbf{21.9} & 63{,}494 \\
+Fast & 99.181\% & \textbf{81.9} & 47{,}011 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Failure rate rises by a factor of \textbf{75.7} from the slowest to the
+fastest band for a policy that is otherwise unchanged
+(Table~\ref{tab:rq5}). The same agent is 99.989\% reliable early and
+99.181\% reliable late.
+
+The consequence for reporting is immediate: an accuracy figure averaged
+over an episode that accelerates describes neither regime. Only the
+late-regime number predicts how a run terminates, because termination
+occurs there almost by definition.
+
+\subsection{Takeoff distance scales with speed}
+
+\begin{table}[h]
+\centering
+\caption{Takeoff gap on successful jumps (game units), narrow obstacles.}
+\label{tab:takeoff}
+\begin{tabular}{lrrr}
+\toprule
+Band & Median & $p_{10}$ & $p_{90}$ \\
+\midrule
+Slow & 94  & 84  & 105 \\
+Mid  & 121 & 53  & 135 \\
+Fast & 164 & 141 & 177 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:takeoff} confirms that the agent's learned behaviour
+tracks the physics: airtime is constant, so the distance that must be
+covered before contact grows linearly with speed.
+
+\subsection{Diagnostic signal available to search}
+
+Comparing successful against failed decisions within each situation
+yields a consistent separation: survivors take off between 81 and
+150 units further out than failures, across all six situations, with the
+separation widening at higher speed. A mutation operator that selects
+the \emph{direction} of a parameter change at random discards a signal
+of this magnitude, which is a constant-factor loss available at no
+compute cost.
+
+\section{A Negative Result and the Control That Caught It}
+\label{sec:negative}
+
+Our first attempt at Section~\ref{sec:rq5} used a purpose-built headless
+simulator, since the real game requires a DOM and a visible canvas caps
+throughput. The simulator reproduced the published physics constants and
+passed eleven property tests.
+
+It nevertheless failed to answer the question: the learners trained
+inside it never survived past the slowest speed band, so no drift
+existed to measure. Reporting a comparison from that run would have been
+vacuous.
+
+The failure was detected by an \emph{oracle control}---an assertion that
+a hand-written optimal policy must survive substantially longer than a
+do-nothing policy. It did not: it capped at 294 frames against a ceiling
+of 4{,}000. Investigation showed the simulator spawned obstacles with
+spacing shorter than the 42-frame airtime, making sequences physically
+unclearable. The task was unsolvable, not merely hard.
+
+We retain the simulator and its tests because the episode illustrates a
+general point: a test suite that only asserts that the code runs will
+certify an environment in which no agent can succeed. The control that
+caught this asserts a property of the \emph{task}, not of the
+implementation, and we recommend such controls as standard practice when
+constructing environments.
+
+\section{Threats to Validity}
+
+\paragraph{Single environment.} Conclusions about evaluation protocol
+generalise more readily than conclusions about algorithm ranking. We
+make no claim that the ranking of the five learners transfers.
+
+\paragraph{Distributional model in Section~\ref{sec:rq1}.} The score
+distribution is modelled, not sampled from the game, in order to obtain
+ground truth. The qualitative conclusion---that best-of-$n$ estimates
+the upper tail---follows from the shape of the distribution rather than
+its parameters, but the exact percentages are specific to the model.
+
+\paragraph{Single policy lineage in Section~\ref{sec:rq5}.} The drift
+measurement comes from one pooled agent's history. Whether the magnitude
+generalises across policy families is untested.
+
+\paragraph{Implementation-quality confound.} Five learners written by
+one author are unlikely to be equally well tuned. We therefore report
+protocol findings rather than cross-method rankings.
+
+\section{Conclusion}
+
+Two measurements support one recommendation. The aggregation rule used
+to compare policies changes which policy is selected, by margins
+(67.4\% versus 95.0\%; 54.1\% versus 97.7\%) comparable to the effect
+sizes typically attributed to algorithmic choices---so it should be
+reported as a hyperparameter, not omitted. And in environments whose
+difficulty changes within an episode, a single averaged performance
+figure describes no regime that the agent actually occupies; competence
+should be reported stratified by regime, where in our measurement it
+varies by a factor of 75.7.
+
+Both are reproducible by opening a URL.
+
+\section*{Artifact Availability}
+
+Source, experiments and raw outputs:
+\url{https://github.com/rchuvilev/dino-coach}.
+Live artifact: \url{https://rchuvilev.github.io/dino-coach/}.
+The third-party game is not redistributed---upstream ships it without a
+licence header---and is fetched at build time with a three-hunk patch
+that only makes its clock steppable.
+
+\begin{thebibliography}{9}
+
+\bibitem{henderson2018}
+P.~Henderson, R.~Islam, P.~Bachman, J.~Pineau, D.~Precup, and D.~Meger.
+\newblock Deep reinforcement learning that matters.
+\newblock In \emph{AAAI}, 2018.
+
+\bibitem{agarwal2021}
+R.~Agarwal, M.~Schwarzer, P.~S. Castro, A.~Courville, and M.~G. Bellemare.
+\newblock Deep reinforcement learning at the edge of the statistical precipice.
+\newblock In \emph{NeurIPS}, 2021.
+
+\bibitem{machado2018}
+M.~C. Machado, M.~G. Bellemare, E.~Talvitie, J.~Veness, M.~Hausknecht,
+and M.~Bowling.
+\newblock Revisiting the Arcade Learning Environment.
+\newblock \emph{JAIR}, 61:523--562, 2018.
+
+\bibitem{mnih2015}
+V.~Mnih et~al.
+\newblock Human-level control through deep reinforcement learning.
+\newblock \emph{Nature}, 518:529--533, 2015.
+
+\bibitem{schulman2017}
+J.~Schulman, F.~Wolski, P.~Dhariwal, A.~Radford, and O.~Klimov.
+\newblock Proximal policy optimization algorithms.
+\newblock \emph{arXiv:1707.06347}, 2017.
+
+\bibitem{ross2011}
+S.~Ross, G.~Gordon, and D.~Bagnell.
+\newblock A reduction of imitation learning and structured prediction to
+no-regret online learning.
+\newblock In \emph{AISTATS}, 2011.
+
+\bibitem{such2017}
+F.~P. Such, V.~Madhavan, E.~Conti, J.~Lehman, K.~O. Stanley, and J.~Clune.
+\newblock Deep neuroevolution: genetic algorithms are a competitive
+alternative for training deep neural networks.
+\newblock \emph{arXiv:1712.06567}, 2017.
+
+\end{thebibliography}
+
+\end{document}
